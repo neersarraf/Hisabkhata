@@ -68,7 +68,7 @@ export const AuthGate: React.FC = () => {
                 onClick={() => startDemoMode('admin')}
                 className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-5 py-3 text-sm font-semibold text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap min-h-[48px]"
               >
-                <span>Open Interactive Admin Demo</span>
+                <span>Open Local Workspace</span>
                 <ArrowRight className="h-4 w-4 shrink-0" />
               </button>
             </div>
@@ -80,7 +80,7 @@ export const AuthGate: React.FC = () => {
                 className="inline-flex items-center gap-1.5 text-sm font-medium text-[#15803D] hover:underline"
               >
                 <Smartphone className="h-4 w-4" />
-                <span>Or preview the mobile Buyer &amp; Party Portal directly</span>
+                <span>Or open the mobile Buyer &amp; Party Portal</span>
               </button>
             </div>
           </div>

@@ -1,6 +1,6 @@
 {
-  "version": "1.0.0",
-  "buildTime": "2026-12-27T05:10:00.000Z",
-  "releaseNotes": "Initial VyaparKhata Cloud release with Multi-Business ERP, 13% Nepal VAT Billing, Rojmel, Staff Payroll, and 8 Financial Reports.",
+  "version": "1.0.1",
+  "buildTime": "2026-12-27T06:12:00.000Z",
+  "releaseNotes": "Removed all demo entries — clean Rs. 0 workspace ready with 1-click Cloud Data Clear.",
   "apkUrl": ""
 }

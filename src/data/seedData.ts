@@ -71,7 +71,7 @@ export function createSeedDataset(): SeedDataset {
     panVatNo: '609842115',
     godownAddress: 'Kalimati Wholesale Block C & New Road Counter, Kathmandu, Nepal',
     adminWhatsapp: '+977 9851123456',
-    customDomain: 'app.vyaparkhata.com.np',
+    customDomain: 'neersarraf.github.io/Hisabkhata',
     githubRepo: 'neersarraf/Hisabkhata',
     invoiceFooter:
       'Please verify item quantity at counter or godown gate. Nagad & Khata settlement within 7 days.',
@@ -2266,3 +2266,48 @@ export function createSeedDataset(): SeedDataset {
     payrollEntries,
   };
 }
+
+/**
+ * Clean production workspace with ZERO demo/sample entries.
+ * Retains only essential business unit configuration and standard Nepal ERP
+ * Chart of Accounts heads initialized at Rs. 0 so auto-GL posting works from entry #1.
+ */
+export function createEmptyWorkspaceDataset(): SeedDataset {
+  const base = createSeedDataset();
+  const cleanGlAccounts: GLAccount[] = base.glAccounts.map((gl) => ({
+    ...gl,
+    openingBalance: 0,
+  }));
+
+  return {
+    settings: {
+      id: 'primary',
+      firmName: 'VyaparKhata Enterprises',
+      panVatNo: '',
+      godownAddress: 'Kathmandu, Nepal',
+      adminWhatsapp: '+977 9800000000',
+      customDomain: 'neersarraf.github.io/Hisabkhata',
+      githubRepo: 'neersarraf/Hisabkhata',
+      invoiceFooter: 'Thank you for your business.',
+      defaultVatRate: 13,
+      fiscalYearLabel: '2082/83 BS',
+      businessUnits: DEFAULT_BUSINESS_UNITS,
+    },
+    suppliers: [],
+    shipments: [],
+    stockBatches: [],
+    spoilageLogs: [],
+    mandiRates: [],
+    sellers: [],
+    orders: [],
+    ledgerEntries: [],
+    glAccounts: cleanGlAccounts,
+    subledgers: [],
+    vouchers: [],
+    expenses: [],
+    returnNotes: [],
+    staffMembers: [],
+    payrollEntries: [],
+  };
+}
+

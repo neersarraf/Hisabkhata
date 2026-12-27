@@ -174,7 +174,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
           <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs text-emerald-200/70">
             <span className="truncate pr-2">
-              {mode === 'cloud' ? firebaseUser?.email || 'Cloud Admin' : 'Interactive Demo'}
+              {mode === 'cloud' ? firebaseUser?.email || 'Cloud Admin' : 'Local Workspace'}
             </span>
             <button
               type="button"

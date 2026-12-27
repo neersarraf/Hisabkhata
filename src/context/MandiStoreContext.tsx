@@ -9,6 +9,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -19,7 +20,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, googleProvider } from '../firebase';
-import { createSeedDataset, type SeedDataset } from '../data/seedData';
+import { createEmptyWorkspaceDataset, type SeedDataset } from '../data/seedData';
 import type {
   BalanceSide,
   BusinessSettings,
@@ -75,7 +76,7 @@ import {
 } from '../utils/karobarLogic';
 import { handleFirestoreError, OperationType } from '../utils/firestoreError';
 
-const DEMO_STORAGE_KEY = 'vyaparkhata_demo_workspace_v4';
+const DEMO_STORAGE_KEY = 'vyaparkhata_clean_workspace_v5';
 const BOOTSTRAPPED_ADMIN_EMAIL = 'neersarraf@gmail.com';
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
@@ -291,6 +292,7 @@ interface MandiStoreContextValue {
   startDemoMode: (initialPortal?: 'admin' | 'seller') => void;
   logout: () => Promise<void>;
   resetDemoData: () => void;
+  clearAllWorkspaceData: () => Promise<void>;
   seedCloudWithSampleData: () => Promise<void>;
   toast: ToastMessage | null;
   showToast: (text: string, tone?: ToastMessage['tone']) => void;
@@ -349,7 +351,7 @@ interface MandiStoreContextValue {
 const MandiStoreContext = createContext<MandiStoreContextValue | null>(null);
 
 function loadDemoFromStorage(): SeedDataset {
-  const fresh = createSeedDataset();
+  const fresh = createEmptyWorkspaceDataset();
   try {
     const raw = window.localStorage.getItem(DEMO_STORAGE_KEY);
     if (raw) {
@@ -367,12 +369,12 @@ function loadDemoFromStorage(): SeedDataset {
                 : fresh.settings.businessUnits,
           },
           glAccounts: Array.isArray(parsed.glAccounts) && parsed.glAccounts.length > 0 ? parsed.glAccounts : fresh.glAccounts,
-          subledgers: Array.isArray(parsed.subledgers) && parsed.subledgers.length > 0 ? parsed.subledgers : fresh.subledgers,
-          vouchers: Array.isArray(parsed.vouchers) && parsed.vouchers.length > 0 ? parsed.vouchers : fresh.vouchers,
-          expenses: Array.isArray(parsed.expenses) ? parsed.expenses : fresh.expenses,
-          returnNotes: Array.isArray(parsed.returnNotes) ? parsed.returnNotes : fresh.returnNotes,
-          staffMembers: Array.isArray(parsed.staffMembers) ? parsed.staffMembers : fresh.staffMembers,
-          payrollEntries: Array.isArray(parsed.payrollEntries) ? parsed.payrollEntries : fresh.payrollEntries,
+          subledgers: Array.isArray(parsed.subledgers) ? parsed.subledgers : [],
+          vouchers: Array.isArray(parsed.vouchers) ? parsed.vouchers : [],
+          expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
+          returnNotes: Array.isArray(parsed.returnNotes) ? parsed.returnNotes : [],
+          staffMembers: Array.isArray(parsed.staffMembers) ? parsed.staffMembers : [],
+          payrollEntries: Array.isArray(parsed.payrollEntries) ? parsed.payrollEntries : [],
         };
       }
     }
@@ -424,7 +426,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [returnNotes, setReturnNotes] = useState<ReturnNote[]>(initialDemo.returnNotes);
   const [staffMembers, setStaffMembers] = useState<StaffMember[]>(initialDemo.staffMembers);
   const [payrollEntries, setPayrollEntries] = useState<PayrollEntry[]>(initialDemo.payrollEntries);
-  const [activeSellerId, setActiveSellerId] = useState<string>(initialDemo.sellers[0]?.id || 'sel-kalimati-1');
+  const [activeSellerId, setActiveSellerId] = useState<string>(initialDemo.sellers[0]?.id || '');
 
   const businessUnits = useMemo<BusinessUnit[]>(
     () => (settings.businessUnits && settings.businessUnits.length > 0 ? settings.businessUnits : DEFAULT_BUSINESS_UNITS),
@@ -834,7 +836,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   }, [mode]);
 
   const resetDemoData = useCallback(() => {
-    const fresh = createSeedDataset();
+    const fresh = createEmptyWorkspaceDataset();
     setSettings(fresh.settings);
     setSuppliers(fresh.suppliers);
     setShipments(fresh.shipments);
@@ -851,14 +853,80 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setReturnNotes(fresh.returnNotes);
     setStaffMembers(fresh.staffMembers);
     setPayrollEntries(fresh.payrollEntries);
-    setActiveSellerId(fresh.sellers[0].id);
+    setActiveSellerId('');
     setActiveBusinessUnit('all');
-    showToast('Demo dataset reset to fresh multi-business ERP sample.');
+    try {
+      window.localStorage.removeItem(DEMO_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    showToast('All entries cleared — workspace reset to zero.');
   }, [showToast]);
+
+  const clearAllWorkspaceData = useCallback(async () => {
+    if (mode !== 'cloud') {
+      resetDemoData();
+      return;
+    }
+    if (role !== 'admin') {
+      showToast('Only Admin can clear cloud database records.', 'warning');
+      return;
+    }
+
+    const clean = createEmptyWorkspaceDataset();
+    const collectionsToWipe = [
+      'suppliers',
+      'shipments',
+      'stockBatches',
+      'spoilageLogs',
+      'mandiRates',
+      'sellers',
+      'orders',
+      'ledgerEntries',
+      'subledgers',
+      'vouchers',
+      'expenses',
+      'returnNotes',
+      'staffMembers',
+      'payrollEntries',
+      'glAccounts',
+    ];
+
+    try {
+      const refsToDelete: ReturnType<typeof doc>[] = [];
+      for (const colName of collectionsToWipe) {
+        const snap = await getDocs(collection(db, colName));
+        snap.docs.forEach((d) => {
+          refsToDelete.push(d.ref);
+        });
+      }
+
+      for (let i = 0; i < refsToDelete.length; i += 400) {
+        const chunk = refsToDelete.slice(i, i + 400);
+        const batch = writeBatch(db);
+        chunk.forEach((ref) => batch.delete(ref));
+        await batch.commit();
+      }
+
+      const glBatch = writeBatch(db);
+      const nowTs = serverTimestamp();
+      for (const gl of clean.glAccounts) {
+        const { id, ...rest } = gl;
+        glBatch.set(doc(db, 'glAccounts', id), stripUndefined({ ...rest, createdAt: nowTs, updatedAt: nowTs }));
+      }
+      await glBatch.commit();
+
+      setActiveSellerId('');
+      setActiveBusinessUnit('all');
+      showToast('All demo & old entries deleted from Cloud DB. Ready for fresh entries!');
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, 'workspace-clear');
+    }
+  }, [mode, resetDemoData, role, showToast]);
 
   const seedCloudWithSampleData = useCallback(async () => {
     if (mode !== 'cloud' || role !== 'admin') return;
-    const seed = createSeedDataset();
+    const clean = createEmptyWorkspaceDataset();
     try {
       const batch = writeBatch(db);
       const nowTs = serverTimestamp();
@@ -866,84 +934,29 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       batch.set(
         doc(db, 'businessSettings', 'primary'),
         stripUndefined({
-          firmName: seed.settings.firmName,
-          panVatNo: seed.settings.panVatNo,
-          godownAddress: seed.settings.godownAddress,
-          adminWhatsapp: seed.settings.adminWhatsapp,
-          customDomain: seed.settings.customDomain,
-          invoiceFooter: seed.settings.invoiceFooter,
-          defaultVatRate: seed.settings.defaultVatRate,
-          fiscalYearLabel: seed.settings.fiscalYearLabel,
-          businessUnits: seed.settings.businessUnits,
+          firmName: clean.settings.firmName,
+          panVatNo: clean.settings.panVatNo,
+          godownAddress: clean.settings.godownAddress,
+          adminWhatsapp: clean.settings.adminWhatsapp,
+          customDomain: clean.settings.customDomain,
+          githubRepo: clean.settings.githubRepo,
+          invoiceFooter: clean.settings.invoiceFooter,
+          defaultVatRate: clean.settings.defaultVatRate,
+          fiscalYearLabel: clean.settings.fiscalYearLabel,
+          businessUnits: clean.settings.businessUnits,
           updatedAt: nowTs,
         })
       );
 
-      for (const sup of seed.suppliers) {
-        const { id, ...rest } = sup;
-        batch.set(doc(db, 'suppliers', id), stripUndefined({ ...rest, createdAt: nowTs }));
-      }
-      for (const shp of seed.shipments) {
-        const { id, ...rest } = shp;
-        batch.set(doc(db, 'shipments', id), stripUndefined({ ...rest, createdAt: nowTs }));
-      }
-      for (const bat of seed.stockBatches) {
-        const { id, ...rest } = bat;
-        batch.set(doc(db, 'stockBatches', id), stripUndefined({ ...rest, createdAt: nowTs, updatedAt: nowTs }));
-      }
-      for (const spl of seed.spoilageLogs) {
-        const { id, ...rest } = spl;
-        batch.set(doc(db, 'spoilageLogs', id), stripUndefined({ ...rest, createdAt: nowTs }));
-      }
-      for (const r of seed.mandiRates) {
-        const { id, ...rest } = r;
-        batch.set(doc(db, 'mandiRates', id), stripUndefined({ ...rest, updatedAt: nowTs }));
-      }
-      for (const sel of seed.sellers) {
-        const { id, ...rest } = sel;
-        batch.set(doc(db, 'sellers', id), stripUndefined({ ...rest, createdAt: nowTs, updatedAt: nowTs }));
-      }
-      for (const ord of seed.orders) {
-        const { id, ...rest } = ord;
-        batch.set(doc(db, 'orders', id), stripUndefined({ ...rest, createdAt: nowTs, updatedAt: nowTs }));
-      }
-      for (const led of seed.ledgerEntries) {
-        const { id, ...rest } = led;
-        batch.set(doc(db, 'ledgerEntries', id), stripUndefined({ ...rest, createdAt: nowTs }));
-      }
-      for (const gl of seed.glAccounts) {
+      for (const gl of clean.glAccounts) {
         const { id, ...rest } = gl;
         batch.set(doc(db, 'glAccounts', id), stripUndefined({ ...rest, createdAt: nowTs, updatedAt: nowTs }));
       }
-      for (const sub of seed.subledgers) {
-        const { id, ...rest } = sub;
-        batch.set(doc(db, 'subledgers', id), stripUndefined({ ...rest, createdAt: nowTs, updatedAt: nowTs }));
-      }
-      for (const vch of seed.vouchers) {
-        const { id, ...rest } = vch;
-        batch.set(doc(db, 'vouchers', id), stripUndefined({ ...rest, createdAt: nowTs, updatedAt: nowTs }));
-      }
-      for (const exp of seed.expenses) {
-        const { id, ...rest } = exp;
-        batch.set(doc(db, 'expenses', id), stripUndefined({ ...rest, createdAt: nowTs }));
-      }
-      for (const rn of seed.returnNotes) {
-        const { id, ...rest } = rn;
-        batch.set(doc(db, 'returnNotes', id), stripUndefined({ ...rest, createdAt: nowTs }));
-      }
-      for (const stf of seed.staffMembers) {
-        const { id, ...rest } = stf;
-        batch.set(doc(db, 'staffMembers', id), stripUndefined({ ...rest, createdAt: nowTs, updatedAt: nowTs }));
-      }
-      for (const pay of seed.payrollEntries) {
-        const { id, ...rest } = pay;
-        batch.set(doc(db, 'payrollEntries', id), stripUndefined({ ...rest, createdAt: nowTs }));
-      }
 
       await batch.commit();
-      showToast('Complete multi-business ERP sample data synced to Firestore.');
+      showToast('Clean Cloud Chart of Accounts initialized (Rs. 0 opening balances).');
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, 'batch-seed');
+      handleFirestoreError(error, OperationType.WRITE, 'workspace-init');
     }
   }, [mode, role, showToast]);
 
@@ -2640,6 +2653,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     startDemoMode,
     logout,
     resetDemoData,
+    clearAllWorkspaceData,
     seedCloudWithSampleData,
     toast,
     showToast,

@@ -11,6 +11,7 @@ import {
   Save,
   ShieldCheck,
   Smartphone,
+  Trash2,
 } from 'lucide-react';
 import { useMandiStore } from '../context/MandiStoreContext';
 import { FIREBASE_PROJECT_ID } from '../firebase';
@@ -23,23 +24,27 @@ interface SettingsHandoverViewProps {
 
 const SHARED_APP_URL =
   'https://ais-pre-yq7sqgttb3hd6ok7n73jv7-89368917782.asia-east1.run.app';
+const GITHUB_PAGES_URL = 'https://neersarraf.github.io/Hisabkhata/';
 
 export const SettingsHandoverView: React.FC<SettingsHandoverViewProps> = ({ updater }) => {
-  const { settings, saveBusinessSettings, showToast } = useMandiStore();
+  const { mode, settings, saveBusinessSettings, clearAllWorkspaceData, showToast } = useMandiStore();
 
   const [firmName, setFirmName] = useState(settings.firmName);
   const [panVatNo, setPanVatNo] = useState(settings.panVatNo || '');
   const [godownAddress, setGodownAddress] = useState(settings.godownAddress);
   const [adminWhatsapp, setAdminWhatsapp] = useState(settings.adminWhatsapp);
-  const [customDomain, setCustomDomain] = useState(settings.customDomain || 'app.vyaparkhata.com.np');
+  const [customDomain, setCustomDomain] = useState(settings.customDomain || 'neersarraf.github.io/Hisabkhata');
   const [githubRepo, setGithubRepo] = useState(settings.githubRepo || 'neersarraf/Hisabkhata');
   const [invoiceFooter, setInvoiceFooter] = useState(settings.invoiceFooter || '');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [checkStatusText, setCheckStatusText] = useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [clearingDb, setClearingDb] = useState(false);
 
-  const cleanDomain = (customDomain || 'app.vyaparkhata.com.np')
+  const cleanDomain = (customDomain || 'neersarraf.github.io/Hisabkhata')
     .replace(/^https?:\/\//, '')
     .replace(/\/$/, '');
+  const cleanHost = cleanDomain.split('/')[0];
   const cleanRepo = normalizeGithubRepo(githubRepo);
   const currentOrigin = typeof window !== 'undefined' ? window.location.origin : SHARED_APP_URL;
 
@@ -159,8 +164,15 @@ export const SettingsHandoverView: React.FC<SettingsHandoverViewProps> = ({ upda
                 </a>
               </div>
             </div>
-            <div className="mt-2 break-all rounded-md border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-800">
-              {SHARED_APP_URL}
+            <div className="mt-2 space-y-2">
+              <div className="break-all rounded-md border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-800">
+                <span className="mr-2 font-sans text-[11px] font-semibold text-emerald-700">GitHub Pages:</span>
+                {GITHUB_PAGES_URL}
+              </div>
+              <div className="break-all rounded-md border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-800">
+                <span className="mr-2 font-sans text-[11px] font-semibold text-slate-500">AI Studio Preview:</span>
+                {SHARED_APP_URL}
+              </div>
             </div>
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
               <span>Current session host: {currentOrigin}</span>
@@ -310,7 +322,7 @@ export const SettingsHandoverView: React.FC<SettingsHandoverViewProps> = ({ upda
                 type="text"
                 value={customDomain}
                 onChange={(e) => setCustomDomain(e.target.value)}
-                placeholder="app.vyaparkhata.com.np"
+                placeholder="neersarraf.github.io/Hisabkhata"
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
               />
             </div>
@@ -391,7 +403,7 @@ export const SettingsHandoverView: React.FC<SettingsHandoverViewProps> = ({ upda
             </div>
             <p className="mt-1 text-xs leading-relaxed text-slate-600">
               Create a Firebase project under the client&apos;s Google account, enable Firestore and Google Sign-In, add{' '}
-              <code className="font-mono text-slate-800">{cleanDomain}</code> to{' '}
+              <code className="font-mono text-slate-800">{cleanHost}</code> to{' '}
               <strong className="font-semibold text-slate-800">Firebase Auth → Authorized Domains</strong>, deploy the
               existing <code className="font-mono text-slate-800">firestore.rules</code>, and swap{' '}
               <code className="font-mono text-slate-800">firebase-applet-config.json</code> before pushing to GitHub.
@@ -455,6 +467,60 @@ export const SettingsHandoverView: React.FC<SettingsHandoverViewProps> = ({ upda
               checkout can be turned on later with zero data migration.
             </p>
           </div>
+        </div>
+      </section>
+
+      {/* Section 3: Workspace Reset (Clear All Demo / Old Entries) */}
+      <section className="rounded-xl border border-red-200 bg-white">
+        <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-5">
+          <div className="min-w-0">
+            <h2 className="font-display text-sm font-bold text-red-800">
+              Clear All Demo / Existing Entries (Start Fresh at Rs. 0)
+            </h2>
+            <p className="mt-1 text-xs text-slate-600">
+              Deletes all bills, purchases, stock batches, parties, subledgers, vouchers, expenses, returns, and staff
+              entries from your {mode === 'cloud' ? 'live Firebase Cloud Database' : 'local workspace'} while keeping
+              your standard Chart of Accounts ready at Rs. 0.
+            </p>
+          </div>
+          {!confirmReset ? (
+            <button
+              type="button"
+              onClick={() => setConfirmReset(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-red-50 px-4 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 whitespace-nowrap min-h-[40px]"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Clear All Entries</span>
+            </button>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={clearingDb}
+                onClick={() => setConfirmReset(false)}
+                className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={clearingDb}
+                onClick={async () => {
+                  setClearingDb(true);
+                  try {
+                    await clearAllWorkspaceData();
+                    setConfirmReset(false);
+                  } finally {
+                    setClearingDb(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>{clearingDb ? 'Deleting...' : 'Confirm Delete All'}</span>
+              </button>
+            </div>
+          )}
         </div>
       </section>
     </div>

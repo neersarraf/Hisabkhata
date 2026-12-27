@@ -1,5 +1,5 @@
-import React from 'react';
-import { AlertTriangle, ArrowRight, Database, Package, Receipt, Truck } from 'lucide-react';
+import React, { useState } from 'react';
+import { AlertTriangle, ArrowRight, Database, Package, Receipt, Trash2, Truck, Users } from 'lucide-react';
 import type { AdminTab } from '../types';
 import { useMandiStore } from '../context/MandiStoreContext';
 import { computeKhataAging, formatNpr, getBatchFreshness, getSellerDueDays, getTodayIso } from '../utils/mandiLogic';
@@ -37,8 +37,11 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
     activeBusinessUnit,
     businessUnits,
     seedCloudWithSampleData,
-    resetDemoData,
+    clearAllWorkspaceData,
+    mandiRates,
   } = useMandiStore();
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [clearing, setClearing] = useState(false);
 
   const scopedOrders = orders.filter((o) => {
     if (activeBusinessUnit === 'all') return true;
@@ -89,34 +92,67 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
   const monthlySalaryCommitment = activeStaff.reduce((sum, s) => sum + s.monthlySalary, 0);
   const scopeLabel = getBusinessUnitLabel(activeBusinessUnit, businessUnits);
 
-  const isWorkspaceEmpty = sellers.length === 0 && shipments.length === 0 && stockBatches.length === 0;
+  const isWorkspaceEmpty =
+    sellers.length === 0 &&
+    shipments.length === 0 &&
+    stockBatches.length === 0 &&
+    orders.length === 0 &&
+    vouchers.length === 0 &&
+    expenses.length === 0 &&
+    mandiRates.length === 0;
+
+  const handleConfirmClear = async () => {
+    setClearing(true);
+    try {
+      await clearAllWorkspaceData();
+      setConfirmClearOpen(false);
+    } finally {
+      setClearing(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
-      {/* Cloud empty-workspace onboarding */}
+      {/* Clean empty-workspace onboarding */}
       {isWorkspaceEmpty && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h2 className="font-display text-lg font-bold text-slate-900">
-                Your Cloud Business Database Is Ready
+                Fresh Workspace Ready — Zero Demo Entries
               </h2>
               <p className="mt-1 text-sm text-slate-600">
-                Load sample multi-business data (Stationery Shop items, wholesale stock, parties, GL accounts &amp;
-                Khata entries) to test every workflow right away, or start by logging your first real purchase.
+                Your ERP starts completely clean at Rs. 0 with standard Chart of Accounts ready. Start entering your
+                real products, parties, purchases, and daily bills below.
               </p>
             </div>
             <div className="flex flex-wrap gap-2.5 shrink-0">
-              {mode === 'cloud' && (
+              {mode === 'cloud' && glAccounts.length === 0 && (
                 <button
                   type="button"
                   onClick={() => void seedCloudWithSampleData()}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#15803D] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#166534] transition-colors whitespace-nowrap min-h-[42px]"
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#0D241C] px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 transition-colors whitespace-nowrap min-h-[42px]"
                 >
                   <Database className="h-4 w-4" />
-                  <span>Load Sample Business Data</span>
+                  <span>Initialize Clean GL (Rs. 0)</span>
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => onNavigate('godown')}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#15803D] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#166534] transition-colors whitespace-nowrap min-h-[42px]"
+              >
+                <Package className="h-4 w-4" />
+                <span>Add First Product</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('sellers')}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap min-h-[42px]"
+              >
+                <Users className="h-4 w-4" />
+                <span>Add Party / Customer</span>
+              </button>
               <button
                 type="button"
                 onClick={onOpenNewShipment}
@@ -420,13 +456,14 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
             </p>
           </div>
           <div className="flex items-center gap-3">
-            {mode === 'demo' && (
+            {!isWorkspaceEmpty && (
               <button
                 type="button"
-                onClick={resetDemoData}
-                className="text-xs font-medium text-slate-500 hover:text-slate-900 underline"
+                onClick={() => setConfirmClearOpen(true)}
+                className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 whitespace-nowrap"
               >
-                Reset Demo Data
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Clear All Entries</span>
               </button>
             )}
             <button
@@ -452,50 +489,95 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {sellers.filter((s) => (s.partyType || 'customer') === 'customer').map((s) => {
-                const dueDays = getSellerDueDays(s);
-                const statusText =
-                  s.currentUdhaar === 0
-                    ? 'Settled'
-                    : dueDays >= 15
-                      ? `Overdue ${dueDays}d`
-                      : dueDays >= 8
-                        ? `Due ${dueDays}d`
-                        : `Active ${dueDays}d`;
-                const statusColor =
-                  s.currentUdhaar === 0
-                    ? 'text-emerald-700'
-                    : dueDays >= 15
-                      ? 'text-red-700 font-semibold'
-                      : dueDays >= 8
-                        ? 'text-amber-700 font-medium'
-                        : 'text-slate-600';
+              {sellers.filter((s) => (s.partyType || 'customer') === 'customer').length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-5 py-8 text-center text-xs text-slate-500">
+                    No customer parties added yet. Go to <strong>Parties &amp; Customers</strong> to add your first buyer.
+                  </td>
+                </tr>
+              ) : (
+                sellers
+                  .filter((s) => (s.partyType || 'customer') === 'customer')
+                  .map((s) => {
+                    const dueDays = getSellerDueDays(s);
+                    const statusText =
+                      s.currentUdhaar === 0
+                        ? 'Settled'
+                        : dueDays >= 15
+                          ? `Overdue ${dueDays}d`
+                          : dueDays >= 8
+                            ? `Due ${dueDays}d`
+                            : `Active ${dueDays}d`;
+                    const statusColor =
+                      s.currentUdhaar === 0
+                        ? 'text-emerald-700'
+                        : dueDays >= 15
+                          ? 'text-red-700 font-semibold'
+                          : dueDays >= 8
+                            ? 'text-amber-700 font-medium'
+                            : 'text-slate-600';
 
-                return (
-                  <tr key={s.id} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="px-5 py-3.5">
-                      <div className="font-medium text-slate-900">{s.shopName}</div>
-                      <div className="text-xs text-slate-500">
-                        {s.ownerName} · {s.marketArea}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3.5 text-right font-mono text-xs text-slate-700 tabular-nums">
-                      {formatNpr(s.totalPurchases)}
-                    </td>
-                    <td className="px-4 py-3.5 text-right font-mono text-xs text-slate-500 tabular-nums">
-                      {formatNpr(s.creditLimit)}
-                    </td>
-                    <td className="px-4 py-3.5 text-right font-mono text-sm font-semibold text-slate-900 tabular-nums">
-                      {formatNpr(s.currentUdhaar)}
-                    </td>
-                    <td className={`px-5 py-3.5 text-right text-xs ${statusColor}`}>{statusText}</td>
-                  </tr>
-                );
-              })}
+                    return (
+                      <tr key={s.id} className="hover:bg-slate-50/60 transition-colors">
+                        <td className="px-5 py-3.5">
+                          <div className="font-medium text-slate-900">{s.shopName}</div>
+                          <div className="text-xs text-slate-500">
+                            {s.ownerName} · {s.marketArea}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3.5 text-right font-mono text-xs text-slate-700 tabular-nums">
+                          {formatNpr(s.totalPurchases)}
+                        </td>
+                        <td className="px-4 py-3.5 text-right font-mono text-xs text-slate-500 tabular-nums">
+                          {formatNpr(s.creditLimit)}
+                        </td>
+                        <td className="px-4 py-3.5 text-right font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                          {formatNpr(s.currentUdhaar)}
+                        </td>
+                        <td className={`px-5 py-3.5 text-right text-xs ${statusColor}`}>{statusText}</td>
+                      </tr>
+                    );
+                  })
+              )}
             </tbody>
           </table>
         </div>
       </section>
+
+      {/* Inline Confirmation Modal to Wipe Old / Demo Entries */}
+      {confirmClearOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <h3 className="font-display text-base font-bold text-slate-900">
+              Clear All Demo &amp; Existing Entries?
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600">
+              This will delete all bills, purchases, stock batches, parties, vouchers, expenses, returns, and staff
+              entries from your {mode === 'cloud' ? 'Firebase Cloud Database' : 'local workspace'}, and reset your
+              standard Chart of Accounts to Rs. 0 so you can start completely fresh.
+            </p>
+            <div className="mt-5 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={clearing}
+                onClick={() => setConfirmClearOpen(false)}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={clearing}
+                onClick={() => void handleConfirmClear()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>{clearing ? 'Clearing...' : 'Yes, Delete All Entries'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
