@@ -1,0 +1,522 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted administrator registry entry for RBAC verification",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user role and linked seller reference",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "seller"]
+        },
+        "sellerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "role", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Wholesale and stationery supplier / vendor contact",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "origin": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 24 },
+        "borderPoint": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "origin", "phone", "createdAt"]
+    },
+    "Shipment": {
+      "title": "Shipment",
+      "description": "Purchase / inward consignment with landed cost, optional 13% input VAT, and supplier payable tracking",
+      "type": "object",
+      "properties": {
+        "batchCode": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessUnitId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "supplierId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "supplierName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "origin": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "truckNo": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "biltiNo": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "driverPhone": { "type": "string", "maxLength": 24 },
+        "gradeId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "gradeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "boras": { "type": "number" },
+        "piecesPerBora": { "type": "number" },
+        "baseCost": { "type": "number" },
+        "freightBhada": { "type": "number" },
+        "customsBhansar": { "type": "number" },
+        "laborHamali": { "type": "number" },
+        "otherExpenses": { "type": "number" },
+        "vatEnabled": { "type": "boolean" },
+        "vatAmount": { "type": "number" },
+        "totalLandedCost": { "type": "number" },
+        "landedCostPerBora": { "type": "number" },
+        "paymentStatus": { "type": "string", "enum": ["paid", "partial", "credit"] },
+        "paidAmount": { "type": "number" },
+        "dueAmount": { "type": "number" },
+        "dueDate": { "type": "string", "maxLength": 32 },
+        "autoVoucherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "arrivalDate": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["in_transit", "received"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "batchCode",
+        "supplierName",
+        "origin",
+        "truckNo",
+        "biltiNo",
+        "gradeId",
+        "gradeName",
+        "boras",
+        "piecesPerBora",
+        "baseCost",
+        "freightBhada",
+        "customsBhansar",
+        "laborHamali",
+        "otherExpenses",
+        "totalLandedCost",
+        "landedCostPerBora",
+        "arrivalDate",
+        "status",
+        "createdAt"
+      ]
+    },
+    "StockBatch": {
+      "title": "StockBatch",
+      "description": "FIFO inventory batch across Wholesale Trading and Stationery Shop",
+      "type": "object",
+      "properties": {
+        "batchCode": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessUnitId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "shipmentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "gradeId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "gradeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "origin": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "initialBoras": { "type": "number" },
+        "remainingBoras": { "type": "number" },
+        "spoiledBoras": { "type": "number" },
+        "piecesPerBora": { "type": "number" },
+        "landedCostPerBora": { "type": "number" },
+        "arrivalDate": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["active", "depleted"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "batchCode",
+        "gradeId",
+        "gradeName",
+        "origin",
+        "initialBoras",
+        "remainingBoras",
+        "spoiledBoras",
+        "piecesPerBora",
+        "landedCostPerBora",
+        "arrivalDate",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SpoilageLog": {
+      "title": "SpoilageLog",
+      "description": "Damaged or spoiled stock deduction log",
+      "type": "object",
+      "properties": {
+        "batchId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "batchCode": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "gradeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "borasLost": { "type": "number" },
+        "estimatedLossNpr": { "type": "number" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["batchId", "batchCode", "gradeName", "borasLost", "estimatedLossNpr", "reason", "createdAt"]
+    },
+    "MandiRate": {
+      "title": "MandiRate",
+      "description": "Published product catalog item, selling rate, reorder threshold, and business unit tag",
+      "type": "object",
+      "properties": {
+        "gradeId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessUnitId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "gradeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "nepalLabel": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "piecesPerBora": { "type": "number" },
+        "ratePerBora": { "type": "number" },
+        "ratePerGoti": { "type": "number" },
+        "availableBoras": { "type": "number" },
+        "reorderLevel": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "gradeId",
+        "gradeName",
+        "nepalLabel",
+        "piecesPerBora",
+        "ratePerBora",
+        "ratePerGoti",
+        "availableBoras",
+        "isActive",
+        "updatedAt"
+      ]
+    },
+    "Seller": {
+      "title": "Seller",
+      "description": "Trade party profile (Customer, Supplier, Transporter, Agent) and Khata standing",
+      "type": "object",
+      "properties": {
+        "shopName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "whatsappPhone": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "marketArea": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "creditLimit": { "type": "number" },
+        "currentUdhaar": { "type": "number" },
+        "totalPurchases": { "type": "number" },
+        "lastActivityDate": { "type": "string", "maxLength": 32 },
+        "oldestDueDate": { "type": "string", "maxLength": 32 },
+        "linkedUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "partyType": { "type": "string", "enum": ["customer", "supplier", "transporter", "agent"] },
+        "panVatNo": { "type": "string", "maxLength": 40 },
+        "paymentTermsDays": { "type": "number" },
+        "subledgerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "status": { "type": "string", "enum": ["active", "hold"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "shopName",
+        "ownerName",
+        "whatsappPhone",
+        "marketArea",
+        "creditLimit",
+        "currentUdhaar",
+        "totalPurchases",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Multi-item sales invoice with optional 13% Nepal VAT, line discounts, and auto-GL voucher linkage",
+      "type": "object",
+      "properties": {
+        "invoiceNo": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessUnitId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "sellerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "sellerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "sellerPhone": { "type": "string", "maxLength": 24 },
+        "gradeId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "gradeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "boras": { "type": "number" },
+        "piecesPerBora": { "type": "number" },
+        "ratePerBora": { "type": "number" },
+        "lineItems": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "vatEnabled": { "type": "boolean" },
+        "vatRate": { "type": "number" },
+        "vatAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "nagadPaid": { "type": "number" },
+        "udhaarAdded": { "type": "number" },
+        "estimatedCost": { "type": "number" },
+        "autoVoucherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "paymentStatus": { "type": "string", "enum": ["nagad_paid", "partial", "udhaar", "unbilled"] },
+        "paymentMethod": { "type": "string", "enum": ["cash", "credit", "mixed", "esewa", "khalti", "fonepay"] },
+        "orderStatus": { "type": "string", "enum": ["pending_approval", "confirmed", "dispatched", "delivered", "cancelled"] },
+        "deliveryMode": { "type": "string", "enum": ["godown_pickup", "local_delivery"] },
+        "note": { "type": "string", "maxLength": 240 },
+        "orderDate": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "invoiceNo",
+        "sellerId",
+        "sellerName",
+        "gradeId",
+        "gradeName",
+        "boras",
+        "piecesPerBora",
+        "ratePerBora",
+        "totalAmount",
+        "nagadPaid",
+        "udhaarAdded",
+        "paymentStatus",
+        "paymentMethod",
+        "orderStatus",
+        "deliveryMode",
+        "orderDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "Khata transaction record for bill debit or cash Jama collection",
+      "type": "object",
+      "properties": {
+        "sellerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "sellerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "entryType": { "type": "string", "enum": ["bill_debit", "cash_jama"] },
+        "amount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "credit", "mixed", "esewa", "khalti", "fonepay"] },
+        "referenceNo": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "note": { "type": "string", "maxLength": 240 },
+        "balanceAfter": { "type": "number" },
+        "entryDate": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sellerId", "sellerName", "entryType", "amount", "paymentMethod", "referenceNo", "balanceAfter", "entryDate", "createdAt"]
+    },
+    "BusinessSettings": {
+      "title": "BusinessSettings",
+      "description": "Firm branding, PAN/VAT, business units, default VAT rate, and fiscal year config",
+      "type": "object",
+      "properties": {
+        "firmName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "panVatNo": { "type": "string", "maxLength": 40 },
+        "godownAddress": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "adminWhatsapp": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "customDomain": { "type": "string", "maxLength": 120 },
+        "invoiceFooter": { "type": "string", "maxLength": 240 },
+        "defaultVatRate": { "type": "number" },
+        "fiscalYearLabel": { "type": "string", "maxLength": 32 },
+        "businessUnits": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["firmName", "godownAddress", "adminWhatsapp", "updatedAt"]
+    },
+    "GLAccount": {
+      "title": "GLAccount",
+      "description": "General Ledger account in the Chart of Accounts",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 2, "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "group": { "type": "string", "enum": ["asset", "liability", "equity", "income", "expense"] },
+        "normalBalance": { "type": "string", "enum": ["debit", "credit"] },
+        "openingBalance": { "type": "number" },
+        "openingSide": { "type": "string", "enum": ["debit", "credit"] },
+        "isControlAccount": { "type": "boolean" },
+        "description": { "type": "string", "maxLength": 240 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "group", "normalBalance", "openingBalance", "openingSide", "isControlAccount", "isActive", "createdAt", "updatedAt"]
+    },
+    "Subledger": {
+      "title": "Subledger",
+      "description": "Subledger account linked under a General Ledger control account",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 2, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "glAccountId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "glAccountCode": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "glAccountName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "subledgerType": { "type": "string", "enum": ["customer", "supplier", "transporter", "bank", "godown", "expense", "staff", "other"] },
+        "partyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "openingBalance": { "type": "number" },
+        "openingSide": { "type": "string", "enum": ["debit", "credit"] },
+        "phone": { "type": "string", "maxLength": 24 },
+        "panVatNo": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 240 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "glAccountId", "glAccountCode", "glAccountName", "subledgerType", "openingBalance", "openingSide", "isActive", "createdAt", "updatedAt"]
+    },
+    "Voucher": {
+      "title": "Voucher",
+      "description": "Balanced double-entry accounting voucher tagged with business unit and operational source reference",
+      "type": "object",
+      "properties": {
+        "voucherNo": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "voucherType": { "type": "string", "enum": ["journal", "receipt", "payment", "contra", "sales", "purchase"] },
+        "voucherDate": { "type": "string", "maxLength": 32 },
+        "businessUnitId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "sourceType": { "type": "string", "enum": ["manual", "sales", "purchase", "expense", "return", "payroll", "receipt", "supplier_payment"] },
+        "sourceId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "narration": { "type": "string", "minLength": 1, "maxLength": 280 },
+        "referenceNo": { "type": "string", "maxLength": 48 },
+        "totalDebit": { "type": "number" },
+        "totalCredit": { "type": "number" },
+        "lines": { "type": "array" },
+        "status": { "type": "string", "enum": ["posted", "void"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["voucherNo", "voucherType", "voucherDate", "narration", "totalDebit", "totalCredit", "lines", "status", "createdAt", "updatedAt"]
+    },
+    "DailyExpense": {
+      "title": "DailyExpense",
+      "description": "Daily operating or petty cash expense posted to Rojmel and GL",
+      "type": "object",
+      "properties": {
+        "expenseNo": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "expenseDate": { "type": "string", "maxLength": 32 },
+        "businessUnitId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "glAccountId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "glAccountName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "paymentMode": { "type": "string", "enum": ["cash", "bank"] },
+        "amount": { "type": "number" },
+        "paidTo": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "referenceNo": { "type": "string", "maxLength": 48 },
+        "note": { "type": "string", "maxLength": 240 },
+        "voucherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["expenseNo", "expenseDate", "businessUnitId", "category", "glAccountId", "glAccountName", "paymentMode", "amount", "paidTo", "createdAt"]
+    },
+    "ReturnNote": {
+      "title": "ReturnNote",
+      "description": "Sales Return (Credit Note) or Purchase Return (Debit Note) with stock and GL reversal",
+      "type": "object",
+      "properties": {
+        "noteNo": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "noteType": { "type": "string", "enum": ["sales_return", "purchase_return"] },
+        "noteDate": { "type": "string", "maxLength": 32 },
+        "businessUnitId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "referenceInvoiceNo": { "type": "string", "maxLength": 48 },
+        "gradeId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "gradeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "quantity": { "type": "number" },
+        "unitRate": { "type": "number" },
+        "subtotal": { "type": "number" },
+        "vatAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "voucherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["noteNo", "noteType", "noteDate", "businessUnitId", "partyId", "partyName", "gradeId", "gradeName", "quantity", "unitRate", "subtotal", "vatAmount", "totalAmount", "reason", "createdAt"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Shop counter, godown, or accounting staff roster entry",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 24 },
+        "businessUnitId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "monthlySalary": { "type": "number" },
+        "joinDate": { "type": "string", "maxLength": 32 },
+        "address": { "type": "string", "maxLength": 160 },
+        "notes": { "type": "string", "maxLength": 240 },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "role", "phone", "businessUnitId", "monthlySalary", "joinDate", "status", "createdAt", "updatedAt"]
+    },
+    "PayrollEntry": {
+      "title": "PayrollEntry",
+      "description": "Monthly staff attendance and salary disbursement entry linked to GL",
+      "type": "object",
+      "properties": {
+        "staffId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "staffName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "businessUnitId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "monthKey": { "type": "string", "minLength": 7, "maxLength": 12 },
+        "workingDays": { "type": "number" },
+        "presentDays": { "type": "number" },
+        "monthlySalary": { "type": "number" },
+        "advanceDeducted": { "type": "number" },
+        "bonusAdded": { "type": "number" },
+        "netPayable": { "type": "number" },
+        "paymentMode": { "type": "string", "enum": ["cash", "bank"] },
+        "paidDate": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["paid", "pending"] },
+        "note": { "type": "string", "maxLength": 240 },
+        "voucherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["staffId", "staffName", "businessUnitId", "monthKey", "workingDays", "presentDays", "monthlySalary", "advanceDeducted", "bonusAdded", "netPayable", "paymentMode", "paidDate", "status", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": { "schema": { "$ref": "#/entities/AdminRecord" }, "description": "Trusted admin role lookup documents" },
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "User authentication profile and role linkage" },
+    "/suppliers/{supplierId}": { "schema": { "$ref": "#/entities/Supplier" }, "description": "Supplier directory (admin-only)" },
+    "/shipments/{shipmentId}": { "schema": { "$ref": "#/entities/Shipment" }, "description": "Purchases & inward stock consignments (admin-only)" },
+    "/stockBatches/{batchId}": { "schema": { "$ref": "#/entities/StockBatch" }, "description": "FIFO inventory batches across business units (admin-only)" },
+    "/spoilageLogs/{logId}": { "schema": { "$ref": "#/entities/SpoilageLog" }, "description": "Damaged/spoiled stock logs (admin-only)" },
+    "/mandiRates/{gradeId}": { "schema": { "$ref": "#/entities/MandiRate" }, "description": "Product catalog rates & stock availability" },
+    "/sellers/{sellerId}": { "schema": { "$ref": "#/entities/Seller" }, "description": "Trade parties (customers, suppliers, transporters) and Khata summaries" },
+    "/orders/{orderId}": { "schema": { "$ref": "#/entities/Order" }, "description": "Multi-item sales bills and portal order requests" },
+    "/ledgerEntries/{entryId}": { "schema": { "$ref": "#/entities/LedgerEntry" }, "description": "Immutable Khata ledger entries" },
+    "/businessSettings/{settingId}": { "schema": { "$ref": "#/entities/BusinessSettings" }, "description": "Firm metadata, PAN/VAT, and business units" },
+    "/glAccounts/{glId}": { "schema": { "$ref": "#/entities/GLAccount" }, "description": "Chart of Accounts General Ledger definitions (admin-only)" },
+    "/subledgers/{subId}": { "schema": { "$ref": "#/entities/Subledger" }, "description": "Subledgers mapped under GL control accounts (admin-only)" },
+    "/vouchers/{voucherId}": { "schema": { "$ref": "#/entities/Voucher" }, "description": "Double-entry accounting vouchers and Day Book (admin-only)" },
+    "/expenses/{expenseId}": { "schema": { "$ref": "#/entities/DailyExpense" }, "description": "Daily operating & petty cash expenses for Rojmel (admin-only)" },
+    "/returnNotes/{noteId}": { "schema": { "$ref": "#/entities/ReturnNote" }, "description": "Sales Credit Notes and Purchase Debit Notes (admin-only)" },
+    "/staffMembers/{staffId}": { "schema": { "$ref": "#/entities/StaffMember" }, "description": "Staff roster across business units (admin-only)" },
+    "/payrollEntries/{entryId}": { "schema": { "$ref": "#/entities/PayrollEntry" }, "description": "Monthly staff attendance and salary payouts (admin-only)" }
+  }
+}

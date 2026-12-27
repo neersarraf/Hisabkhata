@@ -1,0 +1,201 @@
+import React, { useState } from 'react';
+import type { AdminTab } from './types';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { MandiStoreProvider, useMandiStore } from './context/MandiStoreContext';
+import { AuthGate } from './components/AuthGate';
+import { AdminLayout } from './components/AdminLayout';
+import { AdminOverview } from './components/AdminOverview';
+import { ProcurementView } from './components/ProcurementView';
+import { GodownStockView } from './components/GodownStockView';
+import { OrdersBillingView } from './components/OrdersBillingView';
+import { KhataLedgerView } from './components/KhataLedgerView';
+import { SellersDirectoryView } from './components/SellersDirectoryView';
+import { ChartOfAccountsView } from './components/ChartOfAccountsView';
+import { SubledgersView } from './components/SubledgersView';
+import { VouchersDayBookView } from './components/VouchersDayBookView';
+import { FinancialReportsView } from './components/FinancialReportsView';
+import { ExpensesRojmelView } from './components/ExpensesRojmelView';
+import { ReturnsNotesView } from './components/ReturnsNotesView';
+import { StaffPayrollView } from './components/StaffPayrollView';
+import { SettingsHandoverView } from './components/SettingsHandoverView';
+import { SellerPortalView } from './components/SellerPortalView';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { UpdateNotificationBanner } from './components/UpdateNotificationBanner';
+import { useAppUpdater } from './hooks/useAppUpdater';
+
+const WorkspaceShell: React.FC = () => {
+  const { mode, authReady, loadingData, portalView, toast, settings } = useMandiStore();
+  const updater = useAppUpdater(settings.githubRepo);
+  const [adminTab, setAdminTab] = useState<AdminTab>('overview');
+  const [newBillSignal, setNewBillSignal] = useState(0);
+  const [newShipmentSignal, setNewShipmentSignal] = useState(0);
+  const [newItemSignal, setNewItemSignal] = useState(0);
+  const [newGlSignal, setNewGlSignal] = useState(0);
+  const [newSubledgerSignal, setNewSubledgerSignal] = useState(0);
+  const [newVoucherSignal, setNewVoucherSignal] = useState(0);
+  const [newPartySignal, setNewPartySignal] = useState(0);
+  const [newExpenseSignal, setNewExpenseSignal] = useState(0);
+  const [newReturnSignal, setNewReturnSignal] = useState(0);
+  const [newStaffSignal, setNewStaffSignal] = useState(0);
+  const [focusedSubledgerId, setFocusedSubledgerId] = useState<string | undefined>(undefined);
+
+  const triggerNewBill = () => {
+    setAdminTab('billing');
+    setNewBillSignal((n) => n + 1);
+  };
+
+  const triggerNewShipment = () => {
+    setAdminTab('procurement');
+    setNewShipmentSignal((n) => n + 1);
+  };
+
+  const handleInspectSubledger = (subledgerId: string) => {
+    setFocusedSubledgerId(subledgerId);
+    setAdminTab('subledgers');
+  };
+
+  if (!authReady && mode === 'cloud') {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] p-6">
+        <div className="text-sm font-medium text-slate-600">Connecting to VyaparKhata Cloud...</div>
+      </div>
+    );
+  }
+
+  if (mode === 'gate') {
+    return (
+      <>
+        <AuthGate />
+        <UpdateNotificationBanner updater={updater} />
+      </>
+    );
+  }
+
+  if (portalView === 'seller') {
+    return (
+      <>
+        <SellerPortalView />
+        <ToastBanner toast={toast} />
+        <UpdateNotificationBanner updater={updater} />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  const quickActionMap: Partial<Record<AdminTab, { label: string; handler: () => void }>> = {
+    overview: { label: 'New Sales Bill', handler: triggerNewBill },
+    procurement: { label: 'Log Purchase', handler: triggerNewShipment },
+    godown: { label: 'Add Item', handler: () => setNewItemSignal((n) => n + 1) },
+    billing: { label: 'New Sales Bill', handler: triggerNewBill },
+    expenses: { label: 'Add Expense', handler: () => setNewExpenseSignal((n) => n + 1) },
+    returns: { label: 'New Return Note', handler: () => setNewReturnSignal((n) => n + 1) },
+    payroll: { label: 'Add Staff', handler: () => setNewStaffSignal((n) => n + 1) },
+    gl: { label: 'New GL Account', handler: () => setNewGlSignal((n) => n + 1) },
+    subledgers: { label: 'New Subledger', handler: () => setNewSubledgerSignal((n) => n + 1) },
+    vouchers: { label: 'New Voucher', handler: () => setNewVoucherSignal((n) => n + 1) },
+    sellers: { label: 'Add Party', handler: () => setNewPartySignal((n) => n + 1) },
+  };
+  const activeQuick = quickActionMap[adminTab];
+
+  return (
+    <>
+      <AdminLayout
+        activeTab={adminTab}
+        onSelectTab={(tab) => {
+          if (tab !== 'subledgers') setFocusedSubledgerId(undefined);
+          setAdminTab(tab);
+        }}
+        onQuickAction={activeQuick?.handler}
+        quickActionLabel={activeQuick?.label}
+      >
+        {loadingData ? (
+          <div className="space-y-4">
+            <div className="h-28 rounded-xl border border-slate-200 bg-white animate-pulse" />
+            <div className="h-64 rounded-xl border border-slate-200 bg-white animate-pulse" />
+          </div>
+        ) : (
+          <>
+            {adminTab === 'overview' && (
+              <AdminOverview
+                onNavigate={setAdminTab}
+                onOpenNewBill={triggerNewBill}
+                onOpenNewShipment={triggerNewShipment}
+              />
+            )}
+            {adminTab === 'procurement' && (
+              <ProcurementView openNewModalSignal={newShipmentSignal} />
+            )}
+            {adminTab === 'godown' && <GodownStockView openAddItemSignal={newItemSignal} />}
+            {adminTab === 'billing' && (
+              <OrdersBillingView openNewBillSignal={newBillSignal} />
+            )}
+            {adminTab === 'expenses' && (
+              <ExpensesRojmelView openAddExpenseSignal={newExpenseSignal} />
+            )}
+            {adminTab === 'returns' && (
+              <ReturnsNotesView openNewReturnSignal={newReturnSignal} />
+            )}
+            {adminTab === 'payroll' && (
+              <StaffPayrollView openAddStaffSignal={newStaffSignal} />
+            )}
+            {adminTab === 'khata' && <KhataLedgerView />}
+            {adminTab === 'gl' && <ChartOfAccountsView openCreateSignal={newGlSignal} />}
+            {adminTab === 'subledgers' && (
+              <SubledgersView
+                openCreateSignal={newSubledgerSignal}
+                initialSelectedSubledgerId={focusedSubledgerId}
+              />
+            )}
+            {adminTab === 'vouchers' && (
+              <VouchersDayBookView openNewVoucherSignal={newVoucherSignal} />
+            )}
+            {adminTab === 'reports' && <FinancialReportsView />}
+            {adminTab === 'sellers' && (
+              <SellersDirectoryView
+                openCreateSignal={newPartySignal}
+                onInspectSubledger={handleInspectSubledger}
+              />
+            )}
+            {adminTab === 'settings' && <SettingsHandoverView updater={updater} />}
+          </>
+        )}
+      </AdminLayout>
+
+      <ToastBanner toast={toast} />
+      <UpdateNotificationBanner updater={updater} />
+      <OfflineIndicator />
+    </>
+  );
+};
+
+const ToastBanner: React.FC<{
+  toast: { id: string; text: string; tone: 'success' | 'info' | 'warning' } | null;
+}> = ({ toast }) => {
+  if (!toast) return null;
+  const toneClass =
+    toast.tone === 'warning'
+      ? 'bg-amber-700 text-white'
+      : toast.tone === 'info'
+        ? 'bg-slate-800 text-white'
+        : 'bg-[#0D241C] text-white';
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className={`fixed bottom-20 left-4 right-4 z-50 rounded-lg px-4 py-2.5 text-xs font-semibold shadow-lg sm:left-auto sm:right-5 sm:max-w-sm lg:bottom-5 ${toneClass}`}
+    >
+      {toast.text}
+    </div>
+  );
+};
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <MandiStoreProvider>
+        <WorkspaceShell />
+      </MandiStoreProvider>
+    </ErrorBoundary>
+  );
+}

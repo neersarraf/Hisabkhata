@@ -1,0 +1,8 @@
+{
+  "name": "NariyalMandi Cloud",
+  "description": "Cloud-based wholesale coconut procurement, godown batch inventory, Cash and Udhaar Khata ledger, WhatsApp billing, and Bulk Seller Portal for Nepal mandi operations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,753 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOptionalId(val) {
+      return val is string && val.size() <= 128 && (val.size() == 0 || val.matches('^[a-zA-Z0-9_\\-]+$'));
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'neersarraf@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Validation Blueprints (Anti-Update-Gap)
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'sellerId', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.role in ['admin', 'seller'] &&
+        (!('sellerId' in data) || isOptionalId(data.sellerId)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSupplier(data) {
+      return data.keys().hasAll(['name', 'origin', 'phone', 'createdAt']) &&
+        data.keys().hasOnly(['name', 'origin', 'phone', 'borderPoint', 'createdAt']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.origin is string && data.origin.size() >= 1 && data.origin.size() <= 120 &&
+        data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 24 &&
+        (!('borderPoint' in data) || (data.borderPoint is string && data.borderPoint.size() <= 80)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidShipment(data) {
+      return data.keys().hasAll([
+          'batchCode', 'supplierName', 'origin', 'truckNo', 'biltiNo',
+          'gradeId', 'gradeName', 'boras', 'piecesPerBora',
+          'baseCost', 'freightBhada', 'customsBhansar', 'laborHamali',
+          'otherExpenses', 'totalLandedCost', 'landedCostPerBora',
+          'arrivalDate', 'status', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'batchCode', 'businessUnitId', 'supplierId', 'supplierName', 'origin', 'truckNo', 'biltiNo', 'driverPhone',
+          'gradeId', 'gradeName', 'boras', 'piecesPerBora',
+          'baseCost', 'freightBhada', 'customsBhansar', 'laborHamali',
+          'otherExpenses', 'vatEnabled', 'vatAmount', 'totalLandedCost', 'landedCostPerBora',
+          'paymentStatus', 'paidAmount', 'dueAmount', 'dueDate', 'autoVoucherId',
+          'arrivalDate', 'status', 'createdAt'
+        ]) &&
+        data.batchCode is string && data.batchCode.size() >= 2 && data.batchCode.size() <= 40 &&
+        (!('businessUnitId' in data) || (data.businessUnitId is string && data.businessUnitId.size() <= 64)) &&
+        (!('supplierId' in data) || isOptionalId(data.supplierId)) &&
+        data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 120 &&
+        data.origin is string && data.origin.size() >= 1 && data.origin.size() <= 100 &&
+        data.truckNo is string && data.truckNo.size() >= 2 && data.truckNo.size() <= 40 &&
+        data.biltiNo is string && data.biltiNo.size() >= 1 && data.biltiNo.size() <= 40 &&
+        (!('driverPhone' in data) || (data.driverPhone is string && data.driverPhone.size() <= 24)) &&
+        isValidId(data.gradeId) &&
+        data.gradeName is string && data.gradeName.size() >= 1 && data.gradeName.size() <= 100 &&
+        data.boras is number && data.boras > 0 && data.boras <= 100000 &&
+        data.piecesPerBora is number && data.piecesPerBora > 0 && data.piecesPerBora <= 500 &&
+        data.baseCost is number && data.baseCost >= 0 &&
+        data.freightBhada is number && data.freightBhada >= 0 &&
+        data.customsBhansar is number && data.customsBhansar >= 0 &&
+        data.laborHamali is number && data.laborHamali >= 0 &&
+        data.otherExpenses is number && data.otherExpenses >= 0 &&
+        (!('vatEnabled' in data) || data.vatEnabled is bool) &&
+        (!('vatAmount' in data) || (data.vatAmount is number && data.vatAmount >= 0)) &&
+        data.totalLandedCost is number && data.totalLandedCost >= 0 &&
+        data.landedCostPerBora is number && data.landedCostPerBora >= 0 &&
+        (!('paymentStatus' in data) || data.paymentStatus in ['paid', 'partial', 'credit']) &&
+        (!('paidAmount' in data) || (data.paidAmount is number && data.paidAmount >= 0)) &&
+        (!('dueAmount' in data) || (data.dueAmount is number && data.dueAmount >= 0)) &&
+        (!('dueDate' in data) || (data.dueDate is string && data.dueDate.size() <= 32)) &&
+        (!('autoVoucherId' in data) || isOptionalId(data.autoVoucherId)) &&
+        data.arrivalDate is string && data.arrivalDate.size() >= 8 && data.arrivalDate.size() <= 32 &&
+        data.status in ['in_transit', 'received'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidStockBatch(data) {
+      return data.keys().hasAll([
+          'batchCode', 'gradeId', 'gradeName', 'origin',
+          'initialBoras', 'remainingBoras', 'spoiledBoras',
+          'piecesPerBora', 'landedCostPerBora', 'arrivalDate',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'batchCode', 'businessUnitId', 'shipmentId', 'gradeId', 'gradeName', 'origin',
+          'initialBoras', 'remainingBoras', 'spoiledBoras',
+          'piecesPerBora', 'landedCostPerBora', 'arrivalDate',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.batchCode is string && data.batchCode.size() >= 2 && data.batchCode.size() <= 40 &&
+        (!('businessUnitId' in data) || (data.businessUnitId is string && data.businessUnitId.size() <= 64)) &&
+        (!('shipmentId' in data) || isOptionalId(data.shipmentId)) &&
+        isValidId(data.gradeId) &&
+        data.gradeName is string && data.gradeName.size() >= 1 && data.gradeName.size() <= 100 &&
+        data.origin is string && data.origin.size() >= 1 && data.origin.size() <= 100 &&
+        data.initialBoras is number && data.initialBoras > 0 &&
+        data.remainingBoras is number && data.remainingBoras >= 0 &&
+        data.spoiledBoras is number && data.spoiledBoras >= 0 &&
+        data.piecesPerBora is number && data.piecesPerBora > 0 &&
+        data.landedCostPerBora is number && data.landedCostPerBora >= 0 &&
+        data.arrivalDate is string && data.arrivalDate.size() >= 8 && data.arrivalDate.size() <= 32 &&
+        data.status in ['active', 'depleted'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSpoilageLog(data) {
+      return data.keys().hasAll([
+          'batchId', 'batchCode', 'gradeName', 'borasLost',
+          'estimatedLossNpr', 'reason', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'batchId', 'batchCode', 'gradeName', 'borasLost',
+          'estimatedLossNpr', 'reason', 'createdAt'
+        ]) &&
+        isValidId(data.batchId) &&
+        data.batchCode is string && data.batchCode.size() >= 2 && data.batchCode.size() <= 40 &&
+        data.gradeName is string && data.gradeName.size() >= 1 && data.gradeName.size() <= 100 &&
+        data.borasLost is number && data.borasLost > 0 &&
+        data.estimatedLossNpr is number && data.estimatedLossNpr >= 0 &&
+        data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 200 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMandiRate(data) {
+      return data.keys().hasAll([
+          'gradeId', 'gradeName', 'nepalLabel', 'piecesPerBora',
+          'ratePerBora', 'ratePerGoti', 'availableBoras', 'isActive', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'gradeId', 'businessUnitId', 'gradeName', 'nepalLabel', 'piecesPerBora',
+          'ratePerBora', 'ratePerGoti', 'availableBoras', 'reorderLevel', 'isActive', 'updatedAt'
+        ]) &&
+        isValidId(data.gradeId) &&
+        (!('businessUnitId' in data) || (data.businessUnitId is string && data.businessUnitId.size() <= 64)) &&
+        data.gradeName is string && data.gradeName.size() >= 1 && data.gradeName.size() <= 100 &&
+        data.nepalLabel is string && data.nepalLabel.size() >= 1 && data.nepalLabel.size() <= 100 &&
+        data.piecesPerBora is number && data.piecesPerBora > 0 &&
+        data.ratePerBora is number && data.ratePerBora > 0 &&
+        data.ratePerGoti is number && data.ratePerGoti > 0 &&
+        data.availableBoras is number && data.availableBoras >= 0 &&
+        (!('reorderLevel' in data) || (data.reorderLevel is number && data.reorderLevel >= 0)) &&
+        data.isActive is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSeller(data) {
+      return data.keys().hasAll([
+          'shopName', 'ownerName', 'whatsappPhone', 'marketArea',
+          'creditLimit', 'currentUdhaar', 'totalPurchases', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'shopName', 'ownerName', 'whatsappPhone', 'marketArea',
+          'creditLimit', 'currentUdhaar', 'totalPurchases',
+          'lastActivityDate', 'oldestDueDate', 'linkedUid',
+          'partyType', 'panVatNo', 'paymentTermsDays', 'subledgerId',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120 &&
+        data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 100 &&
+        data.whatsappPhone is string && data.whatsappPhone.size() >= 8 && data.whatsappPhone.size() <= 20 &&
+        data.marketArea is string && data.marketArea.size() >= 1 && data.marketArea.size() <= 100 &&
+        data.creditLimit is number && data.creditLimit >= 0 &&
+        data.currentUdhaar is number && data.currentUdhaar >= 0 &&
+        data.totalPurchases is number && data.totalPurchases >= 0 &&
+        (!('lastActivityDate' in data) || (data.lastActivityDate is string && data.lastActivityDate.size() <= 32)) &&
+        (!('oldestDueDate' in data) || (data.oldestDueDate is string && data.oldestDueDate.size() <= 32)) &&
+        (!('linkedUid' in data) || isOptionalId(data.linkedUid)) &&
+        (!('partyType' in data) || data.partyType in ['customer', 'supplier', 'transporter', 'agent']) &&
+        (!('panVatNo' in data) || (data.panVatNo is string && data.panVatNo.size() <= 40)) &&
+        (!('paymentTermsDays' in data) || (data.paymentTermsDays is number && data.paymentTermsDays >= 0)) &&
+        (!('subledgerId' in data) || isOptionalId(data.subledgerId)) &&
+        data.status in ['active', 'hold'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'invoiceNo', 'sellerId', 'sellerName', 'gradeId', 'gradeName',
+          'boras', 'piecesPerBora', 'ratePerBora', 'totalAmount',
+          'nagadPaid', 'udhaarAdded', 'paymentStatus', 'paymentMethod',
+          'orderStatus', 'deliveryMode', 'orderDate', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'invoiceNo', 'businessUnitId', 'sellerId', 'sellerUid', 'sellerName', 'sellerPhone',
+          'gradeId', 'gradeName', 'boras', 'piecesPerBora', 'ratePerBora',
+          'lineItems', 'subtotal', 'discountAmount', 'vatEnabled', 'vatRate', 'vatAmount',
+          'totalAmount', 'nagadPaid', 'udhaarAdded', 'estimatedCost', 'autoVoucherId',
+          'paymentStatus', 'paymentMethod', 'orderStatus', 'deliveryMode',
+          'note', 'orderDate', 'createdAt', 'updatedAt'
+        ]) &&
+        data.invoiceNo is string && data.invoiceNo.size() >= 2 && data.invoiceNo.size() <= 40 &&
+        (!('businessUnitId' in data) || (data.businessUnitId is string && data.businessUnitId.size() <= 64)) &&
+        isValidId(data.sellerId) &&
+        (!('sellerUid' in data) || isOptionalId(data.sellerUid)) &&
+        data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 120 &&
+        (!('sellerPhone' in data) || (data.sellerPhone is string && data.sellerPhone.size() <= 24)) &&
+        isValidId(data.gradeId) &&
+        data.gradeName is string && data.gradeName.size() >= 1 && data.gradeName.size() <= 100 &&
+        data.boras is number && data.boras > 0 && data.boras <= 50000 &&
+        data.piecesPerBora is number && data.piecesPerBora > 0 &&
+        data.ratePerBora is number && data.ratePerBora > 0 &&
+        (!('lineItems' in data) || (data.lineItems is list && data.lineItems.size() >= 1 && data.lineItems.size() <= 15 && data.lineItems[0] is map)) &&
+        (!('subtotal' in data) || (data.subtotal is number && data.subtotal >= 0)) &&
+        (!('discountAmount' in data) || (data.discountAmount is number && data.discountAmount >= 0)) &&
+        (!('vatEnabled' in data) || data.vatEnabled is bool) &&
+        (!('vatRate' in data) || (data.vatRate is number && data.vatRate >= 0 && data.vatRate <= 30)) &&
+        (!('vatAmount' in data) || (data.vatAmount is number && data.vatAmount >= 0)) &&
+        data.totalAmount is number && data.totalAmount >= 0 &&
+        data.nagadPaid is number && data.nagadPaid >= 0 &&
+        data.udhaarAdded is number && data.udhaarAdded >= 0 &&
+        (!('estimatedCost' in data) || (data.estimatedCost is number && data.estimatedCost >= 0)) &&
+        (!('autoVoucherId' in data) || isOptionalId(data.autoVoucherId)) &&
+        data.paymentStatus in ['nagad_paid', 'partial', 'udhaar', 'unbilled'] &&
+        data.paymentMethod in ['cash', 'credit', 'mixed', 'esewa', 'khalti', 'fonepay'] &&
+        data.orderStatus in ['pending_approval', 'confirmed', 'dispatched', 'delivered', 'cancelled'] &&
+        data.deliveryMode in ['godown_pickup', 'local_delivery'] &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 240)) &&
+        data.orderDate is string && data.orderDate.size() >= 8 && data.orderDate.size() <= 32 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLedgerEntry(data) {
+      return data.keys().hasAll([
+          'sellerId', 'sellerName', 'entryType', 'amount',
+          'paymentMethod', 'referenceNo', 'balanceAfter', 'entryDate', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sellerId', 'sellerUid', 'sellerName', 'entryType', 'amount',
+          'paymentMethod', 'referenceNo', 'note', 'balanceAfter', 'entryDate', 'createdAt'
+        ]) &&
+        isValidId(data.sellerId) &&
+        (!('sellerUid' in data) || isOptionalId(data.sellerUid)) &&
+        data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 120 &&
+        data.entryType in ['bill_debit', 'cash_jama'] &&
+        data.amount is number && data.amount > 0 &&
+        data.paymentMethod in ['cash', 'credit', 'mixed', 'esewa', 'khalti', 'fonepay'] &&
+        data.referenceNo is string && data.referenceNo.size() >= 1 && data.referenceNo.size() <= 48 &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 240)) &&
+        data.balanceAfter is number && data.balanceAfter >= 0 &&
+        data.entryDate is string && data.entryDate.size() >= 8 && data.entryDate.size() <= 32 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidBusinessSettings(data) {
+      return data.keys().hasAll(['firmName', 'godownAddress', 'adminWhatsapp', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'firmName', 'panVatNo', 'godownAddress', 'adminWhatsapp',
+          'customDomain', 'githubRepo', 'invoiceFooter', 'defaultVatRate', 'fiscalYearLabel',
+          'businessUnits', 'updatedAt'
+        ]) &&
+        data.firmName is string && data.firmName.size() >= 1 && data.firmName.size() <= 120 &&
+        (!('panVatNo' in data) || (data.panVatNo is string && data.panVatNo.size() <= 40)) &&
+        data.godownAddress is string && data.godownAddress.size() >= 1 && data.godownAddress.size() <= 200 &&
+        data.adminWhatsapp is string && data.adminWhatsapp.size() >= 8 && data.adminWhatsapp.size() <= 20 &&
+        (!('customDomain' in data) || (data.customDomain is string && data.customDomain.size() <= 120)) &&
+        (!('githubRepo' in data) || (data.githubRepo is string && data.githubRepo.size() <= 160)) &&
+        (!('invoiceFooter' in data) || (data.invoiceFooter is string && data.invoiceFooter.size() <= 240)) &&
+        (!('defaultVatRate' in data) || (data.defaultVatRate is number && data.defaultVatRate >= 0 && data.defaultVatRate <= 30)) &&
+        (!('fiscalYearLabel' in data) || (data.fiscalYearLabel is string && data.fiscalYearLabel.size() <= 32)) &&
+        (!('businessUnits' in data) || (data.businessUnits is list && data.businessUnits.size() >= 1 && data.businessUnits.size() <= 10 && data.businessUnits[0] is map)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGLAccount(data) {
+      return data.keys().hasAll([
+          'code', 'name', 'group', 'normalBalance', 'openingBalance',
+          'openingSide', 'isControlAccount', 'isActive', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code', 'name', 'group', 'normalBalance', 'openingBalance',
+          'openingSide', 'isControlAccount', 'description', 'isActive',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 24 &&
+        data.code.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.group in ['asset', 'liability', 'equity', 'income', 'expense'] &&
+        data.normalBalance in ['debit', 'credit'] &&
+        data.openingBalance is number && data.openingBalance >= 0 &&
+        data.openingSide in ['debit', 'credit'] &&
+        data.isControlAccount is bool &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 240)) &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSubledger(data) {
+      return data.keys().hasAll([
+          'code', 'name', 'glAccountId', 'glAccountCode', 'glAccountName',
+          'subledgerType', 'openingBalance', 'openingSide', 'isActive',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code', 'name', 'glAccountId', 'glAccountCode', 'glAccountName',
+          'subledgerType', 'partyId', 'openingBalance', 'openingSide',
+          'phone', 'panVatNo', 'notes', 'isActive', 'createdAt', 'updatedAt'
+        ]) &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 32 &&
+        data.code.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        isValidId(data.glAccountId) &&
+        data.glAccountCode is string && data.glAccountCode.size() >= 1 && data.glAccountCode.size() <= 24 &&
+        data.glAccountName is string && data.glAccountName.size() >= 1 && data.glAccountName.size() <= 120 &&
+        data.subledgerType in ['customer', 'supplier', 'transporter', 'bank', 'godown', 'expense', 'staff', 'other'] &&
+        (!('partyId' in data) || isOptionalId(data.partyId)) &&
+        data.openingBalance is number && data.openingBalance >= 0 &&
+        data.openingSide in ['debit', 'credit'] &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 24)) &&
+        (!('panVatNo' in data) || (data.panVatNo is string && data.panVatNo.size() <= 40)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 240)) &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVoucher(data) {
+      return data.keys().hasAll([
+          'voucherNo', 'voucherType', 'voucherDate', 'narration',
+          'totalDebit', 'totalCredit', 'lines', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'voucherNo', 'voucherType', 'voucherDate', 'businessUnitId', 'sourceType', 'sourceId',
+          'narration', 'referenceNo', 'totalDebit', 'totalCredit', 'lines', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.voucherNo is string && data.voucherNo.size() >= 2 && data.voucherNo.size() <= 40 &&
+        data.voucherNo.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.voucherType in ['journal', 'receipt', 'payment', 'contra', 'sales', 'purchase'] &&
+        data.voucherDate is string && data.voucherDate.size() >= 8 && data.voucherDate.size() <= 32 &&
+        (!('businessUnitId' in data) || (data.businessUnitId is string && data.businessUnitId.size() <= 64)) &&
+        (!('sourceType' in data) || data.sourceType in ['manual', 'sales', 'purchase', 'expense', 'return', 'payroll', 'receipt', 'supplier_payment']) &&
+        (!('sourceId' in data) || isOptionalId(data.sourceId)) &&
+        data.narration is string && data.narration.size() >= 1 && data.narration.size() <= 280 &&
+        (!('referenceNo' in data) || (data.referenceNo is string && data.referenceNo.size() <= 48)) &&
+        data.totalDebit is number && data.totalDebit > 0 &&
+        data.totalCredit is number && data.totalCredit > 0 &&
+        data.totalDebit == data.totalCredit &&
+        data.lines is list && data.lines.size() >= 2 && data.lines.size() <= 20 &&
+        data.lines[0] is map && data.lines[1] is map &&
+        data.status in ['posted', 'void'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDailyExpense(data) {
+      return data.keys().hasAll([
+          'expenseNo', 'expenseDate', 'businessUnitId', 'category',
+          'glAccountId', 'glAccountName', 'paymentMode', 'amount', 'paidTo', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'expenseNo', 'expenseDate', 'businessUnitId', 'category',
+          'glAccountId', 'glAccountName', 'paymentMode', 'amount', 'paidTo',
+          'referenceNo', 'note', 'voucherId', 'createdAt'
+        ]) &&
+        data.expenseNo is string && data.expenseNo.size() >= 2 && data.expenseNo.size() <= 40 &&
+        data.expenseNo.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.expenseDate is string && data.expenseDate.size() >= 8 && data.expenseDate.size() <= 32 &&
+        isValidId(data.businessUnitId) &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        isValidId(data.glAccountId) &&
+        data.glAccountName is string && data.glAccountName.size() >= 1 && data.glAccountName.size() <= 120 &&
+        data.paymentMode in ['cash', 'bank'] &&
+        data.amount is number && data.amount > 0 &&
+        data.paidTo is string && data.paidTo.size() >= 1 && data.paidTo.size() <= 120 &&
+        (!('referenceNo' in data) || (data.referenceNo is string && data.referenceNo.size() <= 48)) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 240)) &&
+        (!('voucherId' in data) || isOptionalId(data.voucherId)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidReturnNote(data) {
+      return data.keys().hasAll([
+          'noteNo', 'noteType', 'noteDate', 'businessUnitId', 'partyId', 'partyName',
+          'gradeId', 'gradeName', 'quantity', 'unitRate', 'subtotal', 'vatAmount',
+          'totalAmount', 'reason', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'noteNo', 'noteType', 'noteDate', 'businessUnitId', 'partyId', 'partyName',
+          'referenceInvoiceNo', 'gradeId', 'gradeName', 'quantity', 'unitRate',
+          'subtotal', 'vatAmount', 'totalAmount', 'reason', 'voucherId', 'createdAt'
+        ]) &&
+        data.noteNo is string && data.noteNo.size() >= 2 && data.noteNo.size() <= 40 &&
+        data.noteNo.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.noteType in ['sales_return', 'purchase_return'] &&
+        data.noteDate is string && data.noteDate.size() >= 8 && data.noteDate.size() <= 32 &&
+        isValidId(data.businessUnitId) &&
+        isValidId(data.partyId) &&
+        data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 120 &&
+        (!('referenceInvoiceNo' in data) || (data.referenceInvoiceNo is string && data.referenceInvoiceNo.size() <= 48)) &&
+        isValidId(data.gradeId) &&
+        data.gradeName is string && data.gradeName.size() >= 1 && data.gradeName.size() <= 100 &&
+        data.quantity is number && data.quantity > 0 && data.quantity <= 50000 &&
+        data.unitRate is number && data.unitRate > 0 &&
+        data.subtotal is number && data.subtotal >= 0 &&
+        data.vatAmount is number && data.vatAmount >= 0 &&
+        data.totalAmount is number && data.totalAmount > 0 &&
+        data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 240 &&
+        (!('voucherId' in data) || isOptionalId(data.voucherId)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidStaffMember(data) {
+      return data.keys().hasAll([
+          'name', 'role', 'phone', 'businessUnitId', 'monthlySalary',
+          'joinDate', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'name', 'role', 'phone', 'businessUnitId', 'monthlySalary',
+          'joinDate', 'address', 'notes', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.role is string && data.role.size() >= 1 && data.role.size() <= 80 &&
+        data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 24 &&
+        isValidId(data.businessUnitId) &&
+        data.monthlySalary is number && data.monthlySalary > 0 &&
+        data.joinDate is string && data.joinDate.size() >= 8 && data.joinDate.size() <= 32 &&
+        (!('address' in data) || (data.address is string && data.address.size() <= 160)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 240)) &&
+        data.status in ['active', 'inactive'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPayrollEntry(data) {
+      return data.keys().hasAll([
+          'staffId', 'staffName', 'businessUnitId', 'monthKey',
+          'workingDays', 'presentDays', 'monthlySalary', 'advanceDeducted',
+          'bonusAdded', 'netPayable', 'paymentMode', 'paidDate', 'status', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'staffId', 'staffName', 'businessUnitId', 'monthKey',
+          'workingDays', 'presentDays', 'monthlySalary', 'advanceDeducted',
+          'bonusAdded', 'netPayable', 'paymentMode', 'paidDate', 'status',
+          'note', 'voucherId', 'createdAt'
+        ]) &&
+        isValidId(data.staffId) &&
+        data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 100 &&
+        isValidId(data.businessUnitId) &&
+        data.monthKey is string && data.monthKey.size() >= 7 && data.monthKey.size() <= 12 &&
+        data.workingDays is number && data.workingDays >= 1 && data.workingDays <= 31 &&
+        data.presentDays is number && data.presentDays >= 0 && data.presentDays <= 31 &&
+        data.monthlySalary is number && data.monthlySalary > 0 &&
+        data.advanceDeducted is number && data.advanceDeducted >= 0 &&
+        data.bonusAdded is number && data.bonusAdded >= 0 &&
+        data.netPayable is number && data.netPayable >= 0 &&
+        data.paymentMode in ['cash', 'bank'] &&
+        data.paidDate is string && data.paidDate.size() >= 8 && data.paidDate.size() <= 32 &&
+        data.status in ['paid', 'pending'] &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 240)) &&
+        (!('voucherId' in data) || isOptionalId(data.voucherId)) &&
+        data.createdAt is timestamp;
+    }
+
+    // 1. Admins registry
+    match /admins/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(userId) && isValidAdminRecord(incoming()) &&
+        incoming().uid == userId && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // 2. Users profile (PII isolated to owner or admin; role self-escalation blocked)
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(userId) && isValidUserProfile(incoming()) &&
+        incoming().uid == userId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (request.auth.uid == userId && incoming().role == 'seller')
+        );
+      allow update: if isVerified() && isValidId(userId) && isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            request.auth.uid == userId &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // 3. Suppliers (Admin only)
+    match /suppliers/{supplierId} {
+      allow get: if isAdmin() && isValidId(supplierId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(supplierId) && isValidSupplier(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(supplierId) && isValidSupplier(incoming()) &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(supplierId);
+    }
+
+    // 4. Purchases & Inward Shipments (Admin only)
+    match /shipments/{shipmentId} {
+      allow get: if isAdmin() && isValidId(shipmentId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(shipmentId) && isValidShipment(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(shipmentId) && isValidShipment(incoming()) &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(shipmentId);
+    }
+
+    // 5. FIFO Stock Batches (Admin only)
+    match /stockBatches/{batchId} {
+      allow get: if isAdmin() && isValidId(batchId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(batchId) && isValidStockBatch(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(batchId) && isValidStockBatch(incoming()) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(batchId);
+    }
+
+    // 6. Spoilage Logs (Admin only)
+    match /spoilageLogs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId) && isValidSpoilageLog(incoming()) &&
+        incoming().createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/stockBatches/$(incoming().batchId));
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(logId);
+    }
+
+    // 7. Product Catalog & Rates (Non-PII catalog readable by verified users; write Admin only)
+    match /mandiRates/{gradeId} {
+      allow get: if isVerified() && isValidId(gradeId);
+      allow list: if isAdmin() || (isVerified() && resource.data.isActive == true);
+      allow create: if isAdmin() && isValidId(gradeId) && isValidMandiRate(incoming()) &&
+        incoming().gradeId == gradeId && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(gradeId) && isValidMandiRate(incoming()) &&
+        incoming().gradeId == existing().gradeId && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(gradeId);
+    }
+
+    // 8. Parties & Customers (PII isolated to Admin or linked Buyer)
+    match /sellers/{sellerId} {
+      allow get: if isVerified() && isValidId(sellerId) && (
+        isAdmin() || existing().linkedUid == request.auth.uid
+      );
+      allow list: if isVerified() && (
+        isAdmin() || resource.data.linkedUid == request.auth.uid
+      );
+      allow create: if isAdmin() && isValidId(sellerId) && isValidSeller(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(sellerId) && isValidSeller(incoming()) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(sellerId);
+    }
+
+    // 9. Sales Bills & Portal Order Requests
+    match /orders/{orderId} {
+      allow get: if isVerified() && isValidId(orderId) && (
+        isAdmin() || existing().sellerUid == request.auth.uid
+      );
+      allow list: if isVerified() && (
+        isAdmin() || resource.data.sellerUid == request.auth.uid
+      );
+      allow create: if isVerified() && isValidId(orderId) && isValidOrder(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/sellers/$(incoming().sellerId)) &&
+        (
+          isAdmin() ||
+          (
+            incoming().sellerUid == request.auth.uid &&
+            get(/databases/$(database)/documents/sellers/$(incoming().sellerId)).data.linkedUid == request.auth.uid &&
+            incoming().orderStatus == 'pending_approval' &&
+            incoming().paymentStatus == 'unbilled' &&
+            incoming().nagadPaid == 0 &&
+            incoming().udhaarAdded == 0
+          )
+        );
+      allow update: if isVerified() && isValidId(orderId) && isValidOrder(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().sellerId == existing().sellerId &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().sellerUid == request.auth.uid &&
+            existing().orderStatus == 'pending_approval' &&
+            incoming().orderStatus == 'cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    // 10. Khata Ledger Entries (Immutable for buyers; strictly Admin-written)
+    match /ledgerEntries/{entryId} {
+      allow get: if isVerified() && isValidId(entryId) && (
+        isAdmin() || existing().sellerUid == request.auth.uid
+      );
+      allow list: if isVerified() && (
+        isAdmin() || resource.data.sellerUid == request.auth.uid
+      );
+      allow create: if isAdmin() && isValidId(entryId) && isValidLedgerEntry(incoming()) &&
+        incoming().createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/sellers/$(incoming().sellerId));
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(entryId);
+    }
+
+    // 11. Business Settings
+    match /businessSettings/{settingId} {
+      allow get: if isVerified() && isValidId(settingId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(settingId) && isValidBusinessSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(settingId) && isValidBusinessSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(settingId);
+    }
+
+    // 12. Chart of Accounts / General Ledger (Admin only)
+    match /glAccounts/{glId} {
+      allow get: if isAdmin() && isValidId(glId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(glId) && isValidGLAccount(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(glId) && isValidGLAccount(incoming()) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(glId);
+    }
+
+    // 13. Subledgers under GL Control Accounts (Admin only)
+    match /subledgers/{subId} {
+      allow get: if isAdmin() && isValidId(subId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(subId) && isValidSubledger(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/glAccounts/$(incoming().glAccountId));
+      allow update: if isAdmin() && isValidId(subId) && isValidSubledger(incoming()) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/glAccounts/$(incoming().glAccountId));
+      allow delete: if isAdmin() && isValidId(subId);
+    }
+
+    // 14. Double-Entry Accounting Vouchers & Day Book (Admin only; Dr == Cr enforced)
+    match /vouchers/{voucherId} {
+      allow get: if isAdmin() && isValidId(voucherId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(voucherId) && isValidVoucher(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(voucherId) && isValidVoucher(incoming()) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(voucherId);
+    }
+
+    // 15. Daily Operating & Petty Cash Expenses (Admin only)
+    match /expenses/{expenseId} {
+      allow get: if isAdmin() && isValidId(expenseId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(expenseId) && isValidDailyExpense(incoming()) &&
+        incoming().createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/glAccounts/$(incoming().glAccountId));
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(expenseId);
+    }
+
+    // 16. Sales & Purchase Return Notes (Admin only)
+    match /returnNotes/{noteId} {
+      allow get: if isAdmin() && isValidId(noteId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(noteId) && isValidReturnNote(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(noteId);
+    }
+
+    // 17. Staff Roster (Admin only — PII protected)
+    match /staffMembers/{staffId} {
+      allow get: if isAdmin() && isValidId(staffId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(staffId) && isValidStaffMember(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(staffId) && isValidStaffMember(incoming()) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(staffId);
+    }
+
+    // 18. Monthly Staff Attendance & Payroll Entries (Admin only)
+    match /payrollEntries/{entryId} {
+      allow get: if isAdmin() && isValidId(entryId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(entryId) && isValidPayrollEntry(incoming()) &&
+        incoming().createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/staffMembers/$(incoming().staffId));
+      allow update: if isAdmin() && isValidId(entryId) && isValidPayrollEntry(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().staffId == existing().staffId;
+      allow delete: if isAdmin() && isValidId(entryId);
+    }
+  }
+}

@@ -1,0 +1,138 @@
+name: Build, Deploy & Auto-Release VyaparKhata
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: 'vyaparkhata-deploy'
+  cancel-in-progress: false
+
+jobs:
+  build_and_test:
+    name: Test & Build Web + Version Manifest
+    runs-on: ubuntu-latest
+    outputs:
+      app_version: ${{ steps.meta.outputs.app_version }}
+      commit_msg: ${{ steps.meta.outputs.commit_msg }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci || npm install
+
+      - name: Run TypeScript type check
+        run: npm run lint
+
+      - name: Run ERP & Update unit tests
+        run: npx tsx --test src/utils/accountingLogic.test.ts src/utils/mandiLogic.test.ts src/utils/karobarLogic.test.ts src/utils/updateLogic.test.ts
+
+      - name: Read version & release notes
+        id: meta
+        run: |
+          APP_VERSION=$(node -p "require('./package.json').version")
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+          echo "app_version=$APP_VERSION" >> "$GITHUB_OUTPUT"
+          echo "commit_msg=$COMMIT_MSG" >> "$GITHUB_OUTPUT"
+
+      - name: Build production bundle & dist/version.json
+        env:
+          RELEASE_NOTES: ${{ steps.meta.outputs.commit_msg }}
+        run: npm run build
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+      - name: Upload dist artifact for Firebase / Release
+        uses: actions/upload-artifact@v4
+        with:
+          name: vyaparkhata-dist
+          path: dist
+
+  deploy_github_pages:
+    name: Auto-Deploy Live Web/PWA (GitHub Pages)
+    needs: build_and_test
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  deploy_firebase_hosting:
+    name: Auto-Deploy to Firebase Hosting (Optional Custom Domain)
+    needs: build_and_test
+    if: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built dist
+        uses: actions/download-artifact@v4
+        with:
+          name: vyaparkhata-dist
+          path: dist
+
+      - name: Deploy to Firebase Hosting live channel
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          channelId: live
+
+  publish_github_release:
+    name: Publish GitHub Release (Triggers Mobile Update Alert)
+    needs: [build_and_test, deploy_github_pages]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built dist
+        uses: actions/download-artifact@v4
+        with:
+          name: vyaparkhata-dist
+          path: dist
+
+      - name: Package web release zip
+        run: |
+          cd dist
+          zip -r "../VyaparKhata-v${{ needs.build_and_test.outputs.app_version }}-web.zip" .
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.build_and_test.outputs.app_version }}
+          name: VyaparKhata Cloud v${{ needs.build_and_test.outputs.app_version }}
+          body: |
+            ### What's New in v${{ needs.build_and_test.outputs.app_version }}
+            - ${{ needs.build_and_test.outputs.commit_msg }}
+            - Automatic PWA & Mobile update notification enabled via `version.json` and GitHub Releases.
+          files: |
+            VyaparKhata-v${{ needs.build_and_test.outputs.app_version }}-web.zip
+            dist/version.json
+          make_latest: true
