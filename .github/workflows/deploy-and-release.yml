@@ -100,7 +100,6 @@ jobs:
     name: Auto-Deploy Live Web/PWA (GitHub Pages)
     needs: build_and_test
     runs-on: ubuntu-latest
-    continue-on-error: true
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -108,31 +107,44 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Check if GitHub Pages is enabled
+        id: pages
+        continue-on-error: true
+        uses: actions/configure-pages@v5
+
+      - name: Skip notice if GitHub Pages is not enabled yet
+        if: steps.pages.outcome != 'success'
+        run: |
+          echo "GitHub Pages is not enabled yet on this repository."
+          echo "To enable live web auto-deploy:"
+          echo "1. Make the repository Public (or use GitHub Pro for Private Pages)."
+          echo "2. Open Settings -> Pages -> Build and deployment -> Source: GitHub Actions."
+          echo "3. Re-run this workflow or push a commit."
+
       - name: Setup Node.js 22
+        if: steps.pages.outcome == 'success'
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: Configure GitHub Pages
-        id: pages
-        uses: actions/configure-pages@v5
-        with:
-          enablement: true
-
       - name: Install dependencies
+        if: steps.pages.outcome == 'success'
         run: npm install --no-audit --no-fund --legacy-peer-deps
 
       - name: Build for GitHub Pages base path
+        if: steps.pages.outcome == 'success'
         env:
           VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}
           RELEASE_NOTES: ${{ needs.build_and_test.outputs.commit_msg }}
         run: npm run build
 
       - name: Upload Pages artifact
+        if: steps.pages.outcome == 'success'
         uses: actions/upload-pages-artifact@v3
         with:
           path: dist
 
       - name: Deploy to GitHub Pages
         id: deployment
+        if: steps.pages.outcome == 'success'
         uses: actions/deploy-pages@v4

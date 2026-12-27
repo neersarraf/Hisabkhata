@@ -72,6 +72,7 @@ export function createSeedDataset(): SeedDataset {
     godownAddress: 'Kalimati Wholesale Block C & New Road Counter, Kathmandu, Nepal',
     adminWhatsapp: '+977 9851123456',
     customDomain: 'app.vyaparkhata.com.np',
+    githubRepo: 'neersarraf/Hisabkhata',
     invoiceFooter:
       'Please verify item quantity at counter or godown gate. Nagad & Khata settlement within 7 days.',
     defaultVatRate: 13,
