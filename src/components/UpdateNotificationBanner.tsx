@@ -7,7 +7,7 @@ interface UpdateNotificationBannerProps {
 }
 
 export const UpdateNotificationBanner: React.FC<UpdateNotificationBannerProps> = ({ updater }) => {
-  if (!updater.updateAvailable || updater.dismissed) {
+  if (!updater.updateAvailable || updater.dismissed || (!updater.isInstalledApp && !updater.isPreview)) {
     return null;
   }
 

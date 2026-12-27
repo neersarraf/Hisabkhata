@@ -1,8 +1,13 @@
+export const DEFAULT_GITHUB_REPO = 'neersarraf/Hisabkhata';
+export const DEFAULT_PUBLIC_DOMAIN = 'neersarraf.github.io/Hisabkhata';
+
 export interface RemoteVersionManifest {
   version: string;
+  commitSha?: string;
   buildTime?: string;
   releaseNotes?: string;
   apkUrl?: string;
+  apkSizeBytes?: number;
   releasePageUrl?: string;
   source: 'manifest' | 'github' | 'service_worker';
 }
@@ -15,6 +20,34 @@ export interface UpdateCheckResult {
   apkUrl?: string;
   releasePageUrl?: string;
   source: 'manifest' | 'github' | 'service_worker' | 'none';
+}
+
+/**
+ * Returns true ONLY when running inside an installed app (mobile/desktop PWA standalone,
+ * Android TWA APK, or native WebView wrapper) — returns false in regular browser tabs.
+ */
+export function isInstalledAppEnvironment(): boolean {
+  if (typeof window === 'undefined') return false;
+
+  const isStandaloneDisplay =
+    typeof window.matchMedia === 'function' &&
+    (window.matchMedia('(display-mode: standalone)').matches ||
+      window.matchMedia('(display-mode: fullscreen)').matches ||
+      window.matchMedia('(display-mode: minimal-ui)').matches);
+
+  const isIosStandalone =
+    (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+
+  const isAndroidTwa =
+    typeof document !== 'undefined' && document.referrer.startsWith('android-app://');
+
+  const win = window as unknown as {
+    Capacitor?: { isNativePlatform?: () => boolean };
+    AndroidBridge?: unknown;
+  };
+  const isNativeWrapper = Boolean(win.Capacitor?.isNativePlatform?.() || win.AndroidBridge);
+
+  return isStandaloneDisplay || isIosStandalone || isAndroidTwa || isNativeWrapper;
 }
 
 /**
@@ -60,12 +93,50 @@ export function normalizeGithubRepo(input?: string): string {
   return `${segments[0]}/${segments[1]}`;
 }
 
+export interface ApkDownloadLinks {
+  repo: string;
+  publicBaseUrl: string;
+  directApkUrl: string;
+  apkMetaUrl: string;
+  githubReleaseApkUrl: string;
+  releasesPageUrl: string;
+  actionsUrl: string;
+}
+
 /**
- * Evaluates whether a remote manifest/release represents a newer app build than what is currently running.
+ * Builds a public zero-login direct APK download URL hosted on GitHub Pages (or custom domain),
+ * plus GitHub Release fallback URLs. Anyone clicking directApkUrl downloads VyaparKhata.apk
+ * immediately without needing a GitHub account or login.
+ */
+export function buildApkDownloadLinks(githubRepo?: string, customDomain?: string): ApkDownloadLinks {
+  const repo = normalizeGithubRepo(githubRepo) || DEFAULT_GITHUB_REPO;
+  const cleanedDomain = (customDomain || DEFAULT_PUBLIC_DOMAIN)
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/+$/, '');
+  const publicBaseUrl = `https://${cleanedDomain || DEFAULT_PUBLIC_DOMAIN}`;
+
+  return {
+    repo,
+    publicBaseUrl,
+    directApkUrl: `${publicBaseUrl}/downloads/VyaparKhata.apk`,
+    apkMetaUrl: `${publicBaseUrl}/downloads/apk-meta.json`,
+    githubReleaseApkUrl: `https://github.com/${repo}/releases/latest/download/VyaparKhata-latest.apk`,
+    releasesPageUrl: `https://github.com/${repo}/releases/latest`,
+    actionsUrl: `https://github.com/${repo}/actions`,
+  };
+}
+
+/**
+ * Evaluates whether a remote manifest/release represents genuine new code changes.
+ * - GitHub Releases: ONLY triggers when remote semver is strictly greater than currentVersion
+ *   (never false-triggers on published_at timestamp differences for the same version).
+ * - Live version.json: triggers when remote semver is strictly greater OR when both
+ *   currentCommitSha and remote.commitSha are known and differ (a real new git commit).
  */
 export function evaluateRemoteUpdate(
   currentVersion: string,
-  currentBuildTime: string | undefined,
+  currentCommitSha: string | undefined,
   remote: RemoteVersionManifest | null
 ): UpdateCheckResult {
   if (!remote || !remote.version) {
@@ -79,21 +150,24 @@ export function evaluateRemoteUpdate(
   }
 
   const cmp = compareSemver(remote.version, currentVersion);
-  const sameVersionNewerBuild =
-    cmp === 0 &&
-    Boolean(remote.buildTime) &&
-    Boolean(currentBuildTime) &&
-    remote.buildTime !== currentBuildTime &&
-    Date.parse(remote.buildTime!) > Date.parse(currentBuildTime!);
+  const cleanCurrentSha = (currentCommitSha || '').trim().toLowerCase();
+  const cleanRemoteSha = (remote.commitSha || '').trim().toLowerCase();
 
-  if (cmp === 1 || sameVersionNewerBuild) {
+  const isNewCommitOnManifest =
+    remote.source === 'manifest' &&
+    cmp === 0 &&
+    cleanCurrentSha.length >= 7 &&
+    cleanRemoteSha.length >= 7 &&
+    cleanCurrentSha !== cleanRemoteSha;
+
+  if (cmp === 1 || isNewCommitOnManifest) {
     return {
       hasUpdate: true,
       currentVersion,
       latestVersion: remote.version.replace(/^v/i, ''),
       releaseNotes:
         remote.releaseNotes?.trim() ||
-        'Performance improvements, accounting enhancements, and latest fixes.',
+        'New changes are live. Tap Update Now to load the latest version.',
       apkUrl: remote.apkUrl || undefined,
       releasePageUrl: remote.releasePageUrl || undefined,
       source: remote.source,
@@ -120,6 +194,7 @@ export function parseGithubLatestRelease(payload: unknown): RemoteVersionManifes
 
   const assets = Array.isArray(obj.assets) ? obj.assets : [];
   let apkUrl = '';
+  let apkSizeBytes: number | undefined;
   for (const asset of assets) {
     if (asset && typeof asset === 'object') {
       const a = asset as Record<string, unknown>;
@@ -127,6 +202,9 @@ export function parseGithubLatestRelease(payload: unknown): RemoteVersionManifes
       const url = typeof a.browser_download_url === 'string' ? a.browser_download_url : '';
       if (name.endsWith('.apk') && url) {
         apkUrl = url;
+        if (typeof a.size === 'number' && Number.isFinite(a.size) && a.size > 0) {
+          apkSizeBytes = a.size;
+        }
         break;
       }
     }
@@ -143,6 +221,7 @@ export function parseGithubLatestRelease(payload: unknown): RemoteVersionManifes
     buildTime: typeof obj.published_at === 'string' ? obj.published_at : undefined,
     releaseNotes: summaryLine || (typeof obj.name === 'string' ? obj.name : ''),
     apkUrl: apkUrl || undefined,
+    apkSizeBytes,
     releasePageUrl: typeof obj.html_url === 'string' ? obj.html_url : undefined,
     source: 'github',
   };

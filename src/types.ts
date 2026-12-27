@@ -1,4 +1,5 @@
 export type UserRole = 'admin' | 'seller';
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
 
 export type PaymentStatus = 'nagad_paid' | 'partial' | 'udhaar' | 'unbilled';
 export type PaymentMethod = 'cash' | 'credit' | 'mixed' | 'esewa' | 'khalti' | 'fonepay';
@@ -30,8 +31,10 @@ export type VoucherSourceType =
 
 export type AdminTab =
   | 'overview'
+  | 'quotations'
   | 'procurement'
   | 'godown'
+  | 'warehouses'
   | 'billing'
   | 'expenses'
   | 'returns'
@@ -41,7 +44,11 @@ export type AdminTab =
   | 'gl'
   | 'subledgers'
   | 'vouchers'
+  | 'cheques'
+  | 'assets'
   | 'reports'
+  | 'users'
+  | 'governance'
   | 'settings';
 
 export type SellerTab = 'rates' | 'orders' | 'khata';
@@ -56,9 +63,15 @@ export interface BusinessUnit {
 
 export interface UserProfile {
   uid: string;
+  username?: string;
   displayName: string;
   email: string;
+  phone?: string;
   role: UserRole;
+  approvalStatus: ApprovalStatus;
+  requestedNote?: string;
+  approvedBy?: string;
+  approvedAt?: string;
   sellerId?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -385,3 +398,129 @@ export interface PayrollEntry {
   voucherId?: string;
   createdAt?: unknown;
 }
+
+// --- ENTERPRISE GOVERNANCE, TRADE, BANKING & ASSETS (8 NEW TABLES) ---
+
+export interface AuditLogEntry {
+  id: string;
+  actorEmail: string;
+  module: string;
+  action: 'create' | 'update' | 'delete' | 'void' | 'lock' | 'unlock' | 'backup' | 'restore' | 'convert' | 'clear';
+  referenceNo?: string;
+  summary: string;
+  createdAt?: unknown;
+  createdAtIso?: string;
+}
+
+export interface FiscalYearRecord {
+  id: string;
+  label: string; // e.g. FY 2082/83 BS
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  status: 'open' | 'locked';
+  lockedAt?: string;
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface BackupSnapshot {
+  id: string;
+  backupCode: string;
+  createdByEmail: string;
+  totalTables: number;
+  totalRecords: number;
+  checksum: string;
+  notes?: string;
+  createdAt?: unknown;
+  createdAtIso?: string;
+}
+
+export interface QuotationRecord {
+  id: string;
+  docNo: string;
+  docType: 'quotation' | 'purchase_order';
+  businessUnitId: string;
+  partyId: string;
+  partyName: string;
+  issueDate: string; // YYYY-MM-DD
+  validUntil: string; // YYYY-MM-DD
+  lineItems: OrderLineItem[];
+  subtotal: number;
+  vatEnabled: boolean;
+  vatAmount: number;
+  totalAmount: number;
+  status: 'draft' | 'sent' | 'accepted' | 'converted' | 'cancelled';
+  convertedRefNo?: string;
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ChequeRecord {
+  id: string;
+  chequeNo: string;
+  direction: 'received' | 'issued';
+  businessUnitId: string;
+  partyId: string;
+  partyName: string;
+  bankName: string;
+  chequeDate: string; // YYYY-MM-DD (PDC or deposit date)
+  amount: number;
+  status: 'pending' | 'deposited' | 'cleared' | 'bounced' | 'cancelled';
+  referenceNo?: string;
+  voucherId?: string;
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface WarehouseLocation {
+  id: string;
+  code: string;
+  name: string;
+  businessUnitId: string;
+  address: string;
+  managerName: string;
+  phone: string;
+  capacityUnits: number;
+  status: 'active' | 'inactive';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface StockTransfer {
+  id: string;
+  transferNo: string;
+  transferDate: string; // YYYY-MM-DD
+  fromWarehouseId: string;
+  fromWarehouseName: string;
+  toWarehouseId: string;
+  toWarehouseName: string;
+  gradeId: string;
+  gradeName: string;
+  quantity: number;
+  driverInfo?: string;
+  status: 'in_transit' | 'completed' | 'cancelled';
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface FixedAsset {
+  id: string;
+  assetCode: string;
+  name: string;
+  category: string;
+  businessUnitId: string;
+  purchaseDate: string; // YYYY-MM-DD
+  purchaseCost: number;
+  depreciationRatePct: number;
+  salvageValue: number;
+  location?: string;
+  status: 'active' | 'disposed';
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+

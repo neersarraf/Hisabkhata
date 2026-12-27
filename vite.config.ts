@@ -1,15 +1,29 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import { execSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
+
+function resolveCommitSha(): string {
+  const envSha = (process.env.GITHUB_SHA || process.env.COMMIT_SHA || '').trim();
+  if (envSha) return envSha.slice(0, 7);
+  try {
+    return execSync('git rev-parse --short=7 HEAD', { stdio: ['ignore', 'pipe', 'ignore'] })
+      .toString('utf-8')
+      .trim();
+  } catch {
+    return '';
+  }
+}
 
 export default defineConfig(() => {
   const pkgPath = path.resolve(__dirname, 'package.json');
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { version?: string };
   const appVersion = pkg.version || '1.0.0';
   const buildTime = new Date().toISOString();
+  const commitSha = resolveCommitSha();
 
   const basePath = process.env.VITE_BASE_PATH
     ? process.env.VITE_BASE_PATH.endsWith('/')
@@ -22,6 +36,7 @@ export default defineConfig(() => {
     define: {
       __APP_VERSION__: JSON.stringify(appVersion),
       __BUILD_TIME__: JSON.stringify(buildTime),
+      __APP_COMMIT_SHA__: JSON.stringify(commitSha),
     },
     plugins: [
       react(),
@@ -62,11 +77,16 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+          navigateFallbackDenylist: [/\/downloads\//i, /\.apk(\?.*)?$/i],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          globIgnores: ['**/version.json', '**/assets/aistudio/**'],
+          globIgnores: ['**/version.json', '**/downloads/**', '**/*.apk', '**/assets/aistudio/**'],
           runtimeCaching: [
             {
               urlPattern: /\/version\.json(\?.*)?$/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /(\/downloads\/|\.apk(\?.*)?$)/i,
               handler: 'NetworkOnly',
             },
             {
@@ -137,6 +157,7 @@ export default defineConfig(() => {
             }
             const versionPayload = {
               version: appVersion,
+              commitSha,
               buildTime,
               releaseNotes: process.env.RELEASE_NOTES || existingNotes,
               apkUrl: process.env.APK_DOWNLOAD_URL || existingApkUrl,

@@ -1,20 +1,28 @@
 import type {
+  AuditLogEntry,
+  BackupSnapshot,
   BusinessSettings,
+  ChequeRecord,
   DailyExpense,
+  FiscalYearRecord,
+  FixedAsset,
   GLAccount,
   LedgerEntry,
   MandiRate,
   Order,
   PayrollEntry,
+  QuotationRecord,
   ReturnNote,
   Seller,
   Shipment,
   SpoilageLog,
   StaffMember,
   StockBatch,
+  StockTransfer,
   Subledger,
   Supplier,
   Voucher,
+  WarehouseLocation,
 } from '../types';
 import { DEFAULT_BUSINESS_UNITS } from '../utils/karobarLogic';
 
@@ -51,6 +59,14 @@ export interface SeedDataset {
   returnNotes: ReturnNote[];
   staffMembers: StaffMember[];
   payrollEntries: PayrollEntry[];
+  auditLogs: AuditLogEntry[];
+  fiscalYears: FiscalYearRecord[];
+  backupSnapshots: BackupSnapshot[];
+  quotations: QuotationRecord[];
+  cheques: ChequeRecord[];
+  warehouses: WarehouseLocation[];
+  stockTransfers: StockTransfer[];
+  fixedAssets: FixedAsset[];
 }
 
 export function createSeedDataset(): SeedDataset {
@@ -2264,12 +2280,37 @@ export function createSeedDataset(): SeedDataset {
     returnNotes,
     staffMembers,
     payrollEntries,
+    auditLogs: [],
+    fiscalYears: [
+      {
+        id: 'fy-2082-83',
+        label: 'FY 2082/83 BS',
+        startDate: '2025-07-16',
+        endDate: '2026-07-15',
+        status: 'open',
+        notes: 'Active Nepal Fiscal Year',
+      },
+      {
+        id: 'fy-2083-84',
+        label: 'FY 2083/84 BS',
+        startDate: '2026-07-16',
+        endDate: '2027-07-15',
+        status: 'open',
+        notes: 'Current Fiscal Year',
+      },
+    ],
+    backupSnapshots: [],
+    quotations: [],
+    cheques: [],
+    warehouses: [],
+    stockTransfers: [],
+    fixedAssets: [],
   };
 }
 
 /**
  * Clean production workspace with ZERO demo/sample entries.
- * Retains only essential business unit configuration and standard Nepal ERP
+ * Retains only essential business unit configuration, active Fiscal Years, and standard Nepal ERP
  * Chart of Accounts heads initialized at Rs. 0 so auto-GL posting works from entry #1.
  */
 export function createEmptyWorkspaceDataset(): SeedDataset {
@@ -2308,6 +2349,14 @@ export function createEmptyWorkspaceDataset(): SeedDataset {
     returnNotes: [],
     staffMembers: [],
     payrollEntries: [],
+    auditLogs: [],
+    fiscalYears: base.fiscalYears,
+    backupSnapshots: [],
+    quotations: [],
+    cheques: [],
+    warehouses: [],
+    stockTransfers: [],
+    fixedAssets: [],
   };
 }
 

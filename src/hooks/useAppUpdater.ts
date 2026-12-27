@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { registerSW } from 'virtual:pwa-register';
 import {
   evaluateRemoteUpdate,
+  isInstalledAppEnvironment,
   normalizeGithubRepo,
   parseGithubLatestRelease,
   type RemoteVersionManifest,
@@ -14,11 +15,16 @@ export const CURRENT_APP_VERSION =
 export const CURRENT_BUILD_TIME =
   typeof __BUILD_TIME__ !== 'undefined' ? __BUILD_TIME__ : '';
 
+export const CURRENT_COMMIT_SHA =
+  typeof __APP_COMMIT_SHA__ !== 'undefined' ? __APP_COMMIT_SHA__ : '';
+
 const POLL_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
 
 export interface AppUpdateState {
   currentVersion: string;
   currentBuildTime: string;
+  currentCommitSha: string;
+  isInstalledApp: boolean;
   updateAvailable: boolean;
   latestVersion: string;
   releaseNotes: string;
@@ -37,6 +43,7 @@ export interface AppUpdateState {
 }
 
 export function useAppUpdater(githubRepoInput?: string): AppUpdateState {
+  const [isInstalledApp] = useState<boolean>(() => isInstalledAppEnvironment());
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult>({
     hasUpdate: false,
     currentVersion: CURRENT_APP_VERSION,
@@ -54,7 +61,7 @@ export function useAppUpdater(githubRepoInput?: string): AppUpdateState {
   const swRegistrationRef = useRef<ServiceWorkerRegistration | null>(null);
   const normalizedRepo = normalizeGithubRepo(githubRepoInput);
 
-  // Register PWA Service Worker with prompt-based update notification
+  // Register PWA Service Worker; only show update prompt inside the installed app (never in normal web browser tabs)
   useEffect(() => {
     if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
 
@@ -67,6 +74,9 @@ export function useAppUpdater(githubRepoInput?: string): AppUpdateState {
           }
         },
         onNeedRefresh() {
+          if (!isInstalledApp) {
+            return;
+          }
           setDismissed(false);
           setIsPreview(false);
           setUpdateInfo((prev) => ({
@@ -78,7 +88,7 @@ export function useAppUpdater(githubRepoInput?: string): AppUpdateState {
                 : 'New Build',
             releaseNotes:
               prev.releaseNotes ||
-              'A newer version of VyaparKhata ERP has been downloaded and is ready to activate.',
+              'New changes have been published for VyaparKhata ERP and are ready to install.',
             apkUrl: prev.apkUrl,
             releasePageUrl: prev.releasePageUrl,
             source: 'service_worker',
@@ -92,7 +102,7 @@ export function useAppUpdater(githubRepoInput?: string): AppUpdateState {
     } catch {
       // Ignore SW registration failure in non-SW environments
     }
-  }, []);
+  }, [isInstalledApp]);
 
   const checkNow = useCallback(async (): Promise<'update_available' | 'up_to_date' | 'error'> => {
     setIsChecking(true);
@@ -115,6 +125,7 @@ export function useAppUpdater(githubRepoInput?: string): AppUpdateState {
         if (res.ok) {
           const data = (await res.json()) as {
             version?: string;
+            commitSha?: string;
             buildTime?: string;
             releaseNotes?: string;
             apkUrl?: string;
@@ -122,6 +133,7 @@ export function useAppUpdater(githubRepoInput?: string): AppUpdateState {
           if (data?.version) {
             const manifest: RemoteVersionManifest = {
               version: data.version,
+              commitSha: data.commitSha,
               buildTime: data.buildTime,
               releaseNotes: data.releaseNotes,
               apkUrl: data.apkUrl,
@@ -129,7 +141,7 @@ export function useAppUpdater(githubRepoInput?: string): AppUpdateState {
             };
             const evaluated = evaluateRemoteUpdate(
               CURRENT_APP_VERSION,
-              CURRENT_BUILD_TIME,
+              CURRENT_COMMIT_SHA,
               manifest
             );
             if (evaluated.hasUpdate) {
@@ -156,7 +168,7 @@ export function useAppUpdater(githubRepoInput?: string): AppUpdateState {
             const parsed = parseGithubLatestRelease(ghJson);
             const evaluated = evaluateRemoteUpdate(
               CURRENT_APP_VERSION,
-              CURRENT_BUILD_TIME,
+              CURRENT_COMMIT_SHA,
               parsed
             );
             if (evaluated.hasUpdate) {
@@ -185,8 +197,10 @@ export function useAppUpdater(githubRepoInput?: string): AppUpdateState {
     }
   }, [normalizedRepo]);
 
-  // Automatic check on startup, periodic polling, and whenever mobile app returns to foreground
+  // Automatic update checks ONLY run inside the installed mobile/desktop app — never in normal web browser tabs
   useEffect(() => {
+    if (!isInstalledApp) return;
+
     const initialTimer = window.setTimeout(() => {
       void checkNow();
     }, 3500);
@@ -209,7 +223,7 @@ export function useAppUpdater(githubRepoInput?: string): AppUpdateState {
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [checkNow]);
+  }, [checkNow, isInstalledApp]);
 
   // Support ?previewUpdate=1 query parameter for instant visual testing
   useEffect(() => {
@@ -221,8 +235,8 @@ export function useAppUpdater(githubRepoInput?: string): AppUpdateState {
       setUpdateInfo({
         hasUpdate: true,
         currentVersion: CURRENT_APP_VERSION,
-        latestVersion: '1.0.1',
-        releaseNotes: 'Sample auto-update preview: faster VAT billing & fresh mobile build ready.',
+        latestVersion: '1.0.3',
+        releaseNotes: 'Sample installed-app update preview: new changes are ready to install.',
         source: 'github',
       });
     }
@@ -274,8 +288,8 @@ export function useAppUpdater(githubRepoInput?: string): AppUpdateState {
     setUpdateInfo({
       hasUpdate: true,
       currentVersion: CURRENT_APP_VERSION,
-      latestVersion: '1.0.1',
-      releaseNotes: 'Auto-update preview: GitHub build detected — tap Update Now to refresh.',
+      latestVersion: '1.0.3',
+      releaseNotes: 'Auto-update preview: new code changes detected — tap Update Now inside the installed app.',
       source: 'github',
     });
   }, []);
@@ -283,6 +297,8 @@ export function useAppUpdater(githubRepoInput?: string): AppUpdateState {
   return {
     currentVersion: CURRENT_APP_VERSION,
     currentBuildTime: CURRENT_BUILD_TIME,
+    currentCommitSha: CURRENT_COMMIT_SHA,
+    isInstalledApp,
     updateAvailable: updateInfo.hasUpdate,
     latestVersion: updateInfo.latestVersion,
     releaseNotes: updateInfo.releaseNotes,

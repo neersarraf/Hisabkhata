@@ -25,7 +25,7 @@
     },
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Authenticated user role and linked seller reference",
+      "description": "Authenticated user role, admin-approval status, and linked seller reference",
       "type": "object",
       "properties": {
         "uid": {
@@ -33,6 +33,10 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 48
         },
         "displayName": {
           "type": "string",
@@ -44,9 +48,29 @@
           "format": "email",
           "maxLength": 200
         },
+        "phone": {
+          "type": "string",
+          "maxLength": 24
+        },
         "role": {
           "type": "string",
           "enum": ["admin", "seller"]
+        },
+        "approvalStatus": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "requestedNote": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "approvedBy": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "approvedAt": {
+          "type": "string",
+          "maxLength": 40
         },
         "sellerId": {
           "type": "string",
@@ -62,7 +86,7 @@
           "format": "date-time"
         }
       },
-      "required": ["uid", "displayName", "email", "role", "createdAt", "updatedAt"]
+      "required": ["uid", "displayName", "email", "role", "approvalStatus", "createdAt", "updatedAt"]
     },
     "Supplier": {
       "title": "Supplier",
@@ -497,6 +521,161 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["staffId", "staffName", "businessUnitId", "monthKey", "workingDays", "presentDays", "monthlySalary", "advanceDeducted", "bonusAdded", "netPayable", "paymentMode", "paidDate", "status", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable append-only activity audit trail for ERP security and compliance",
+      "type": "object",
+      "properties": {
+        "actorEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "module": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "action": { "type": "string", "enum": ["create", "update", "delete", "void", "lock", "unlock", "backup", "restore", "convert", "clear"] },
+        "referenceNo": { "type": "string", "maxLength": 64 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 280 },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorEmail", "module", "action", "summary", "createdAt"]
+    },
+    "FiscalYear": {
+      "title": "FiscalYear",
+      "description": "Accounting fiscal year period and period-lock state",
+      "type": "object",
+      "properties": {
+        "label": { "type": "string", "minLength": 3, "maxLength": 48 },
+        "startDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "endDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "status": { "type": "string", "enum": ["open", "locked"] },
+        "lockedAt": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["label", "startDate", "endDate", "status", "createdAt", "updatedAt"]
+    },
+    "BackupSnapshot": {
+      "title": "BackupSnapshot",
+      "description": "Full database export and checksum audit snapshot record",
+      "type": "object",
+      "properties": {
+        "backupCode": { "type": "string", "minLength": 3, "maxLength": 48, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "totalTables": { "type": "number" },
+        "totalRecords": { "type": "number" },
+        "checksum": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 240 },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["backupCode", "createdByEmail", "totalTables", "totalRecords", "checksum", "createdAt"]
+    },
+    "Quotation": {
+      "title": "Quotation",
+      "description": "Sales Quotation / Estimate or Supplier Purchase Order with conversion tracking",
+      "type": "object",
+      "properties": {
+        "docNo": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "docType": { "type": "string", "enum": ["quotation", "purchase_order"] },
+        "businessUnitId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "issueDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "validUntil": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "lineItems": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "vatEnabled": { "type": "boolean" },
+        "vatAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "sent", "accepted", "converted", "cancelled"] },
+        "convertedRefNo": { "type": "string", "maxLength": 48 },
+        "notes": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["docNo", "docType", "businessUnitId", "partyId", "partyName", "issueDate", "validUntil", "lineItems", "subtotal", "vatEnabled", "vatAmount", "totalAmount", "status", "createdAt", "updatedAt"]
+    },
+    "ChequeRecord": {
+      "title": "ChequeRecord",
+      "description": "Post-dated cheque (PDC) and bank cheque register for receivables and payables",
+      "type": "object",
+      "properties": {
+        "chequeNo": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "direction": { "type": "string", "enum": ["received", "issued"] },
+        "businessUnitId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "bankName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "chequeDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "deposited", "cleared", "bounced", "cancelled"] },
+        "referenceNo": { "type": "string", "maxLength": 48 },
+        "voucherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "notes": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chequeNo", "direction", "businessUnitId", "partyId", "partyName", "bankName", "chequeDate", "amount", "status", "createdAt", "updatedAt"]
+    },
+    "WarehouseLocation": {
+      "title": "WarehouseLocation",
+      "description": "Godown, warehouse, or retail branch store location",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 2, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "businessUnitId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "address": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "managerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 24 },
+        "capacityUnits": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "businessUnitId", "address", "managerName", "phone", "capacityUnits", "status", "createdAt", "updatedAt"]
+    },
+    "StockTransfer": {
+      "title": "StockTransfer",
+      "description": "Inter-godown / branch stock movement record",
+      "type": "object",
+      "properties": {
+        "transferNo": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "transferDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "fromWarehouseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromWarehouseName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "toWarehouseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toWarehouseName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "gradeId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "gradeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "quantity": { "type": "number" },
+        "driverInfo": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["in_transit", "completed", "cancelled"] },
+        "notes": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["transferNo", "transferDate", "fromWarehouseId", "fromWarehouseName", "toWarehouseId", "toWarehouseName", "gradeId", "gradeName", "quantity", "status", "createdAt", "updatedAt"]
+    },
+    "FixedAsset": {
+      "title": "FixedAsset",
+      "description": "Fixed asset and depreciation schedule register",
+      "type": "object",
+      "properties": {
+        "assetCode": { "type": "string", "minLength": 2, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "businessUnitId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "purchaseDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "purchaseCost": { "type": "number" },
+        "depreciationRatePct": { "type": "number" },
+        "salvageValue": { "type": "number" },
+        "location": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["active", "disposed"] },
+        "notes": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["assetCode", "name", "category", "businessUnitId", "purchaseDate", "purchaseCost", "depreciationRatePct", "salvageValue", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -517,6 +696,14 @@
     "/expenses/{expenseId}": { "schema": { "$ref": "#/entities/DailyExpense" }, "description": "Daily operating & petty cash expenses for Rojmel (admin-only)" },
     "/returnNotes/{noteId}": { "schema": { "$ref": "#/entities/ReturnNote" }, "description": "Sales Credit Notes and Purchase Debit Notes (admin-only)" },
     "/staffMembers/{staffId}": { "schema": { "$ref": "#/entities/StaffMember" }, "description": "Staff roster across business units (admin-only)" },
-    "/payrollEntries/{entryId}": { "schema": { "$ref": "#/entities/PayrollEntry" }, "description": "Monthly staff attendance and salary payouts (admin-only)" }
+    "/payrollEntries/{entryId}": { "schema": { "$ref": "#/entities/PayrollEntry" }, "description": "Monthly staff attendance and salary payouts (admin-only)" },
+    "/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Immutable append-only ERP activity audit log (admin-only)" },
+    "/fiscalYears/{fyId}": { "schema": { "$ref": "#/entities/FiscalYear" }, "description": "Accounting fiscal years and period locks (admin-only)" },
+    "/backupSnapshots/{snapId}": { "schema": { "$ref": "#/entities/BackupSnapshot" }, "description": "Full database backup snapshot metadata and checksums (admin-only)" },
+    "/quotations/{quoteId}": { "schema": { "$ref": "#/entities/Quotation" }, "description": "Sales quotations and purchase orders (admin-only)" },
+    "/cheques/{chequeId}": { "schema": { "$ref": "#/entities/ChequeRecord" }, "description": "Cheque and PDC bank clearance register (admin-only)" },
+    "/warehouses/{warehouseId}": { "schema": { "$ref": "#/entities/WarehouseLocation" }, "description": "Multi-godown and branch store directory (admin-only)" },
+    "/stockTransfers/{transferId}": { "schema": { "$ref": "#/entities/StockTransfer" }, "description": "Inter-godown stock transfer slips (admin-only)" },
+    "/fixedAssets/{assetId}": { "schema": { "$ref": "#/entities/FixedAsset" }, "description": "Fixed asset and depreciation register (admin-only)" }
   }
 }

@@ -1,8 +1,11 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  createUserWithEmailAndPassword,
   onAuthStateChanged,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import {
@@ -22,32 +25,43 @@ import {
 import { auth, db, googleProvider } from '../firebase';
 import { createEmptyWorkspaceDataset, type SeedDataset } from '../data/seedData';
 import type {
+  ApprovalStatus,
+  AuditLogEntry,
+  BackupSnapshot,
   BalanceSide,
   BusinessSettings,
   BusinessUnit,
+  ChequeRecord,
   DailyExpense,
   DeliveryMode,
+  FiscalYearRecord,
+  FixedAsset,
   GLAccount,
   GLGroup,
   LedgerEntry,
   MandiRate,
   Order,
+  OrderLineItem,
   OrderStatus,
   PartyType,
   PayrollEntry,
+  QuotationRecord,
   ReturnNote,
   Seller,
   Shipment,
   SpoilageLog,
   StaffMember,
   StockBatch,
+  StockTransfer,
   Subledger,
   SubledgerType,
   Supplier,
+  UserProfile,
   UserRole,
   Voucher,
   VoucherLine,
   VoucherType,
+  WarehouseLocation,
 } from '../types';
 import {
   allocateStockFIFO,
@@ -74,10 +88,23 @@ import {
   type AutoVoucherDraft,
   type DraftLineItemInput,
 } from '../utils/karobarLogic';
+import {
+  computeQuotationTotals,
+  createFullBackupEnvelope,
+  findLockedFiscalYearForDate,
+  validateBackupEnvelope,
+} from '../utils/enterpriseLogic';
+import {
+  BOOTSTRAPPED_USERNAME_ADMIN_EMAIL,
+  extractDisplayUsername,
+  isBootstrappedAdminEmail,
+  mapFirebaseAuthError,
+  normalizeLoginIdentifier,
+  validateRegistrationInput,
+} from '../utils/authLogic';
 import { handleFirestoreError, OperationType } from '../utils/firestoreError';
 
 const DEMO_STORAGE_KEY = 'vyaparkhata_clean_workspace_v5';
-const BOOTSTRAPPED_ADMIN_EMAIL = 'neersarraf@gmail.com';
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -269,6 +296,78 @@ export interface NewPayrollPaymentPayload {
   note?: string;
 }
 
+export interface NewFiscalYearPayload {
+  label: string;
+  startDate: string;
+  endDate: string;
+  notes?: string;
+}
+
+export interface NewQuotationPayload {
+  docType: 'quotation' | 'purchase_order';
+  businessUnitId: string;
+  partyId: string;
+  issueDate: string;
+  validUntil: string;
+  lineItems: DraftLineItemInput[];
+  vatEnabled: boolean;
+  notes?: string;
+}
+
+export interface NewChequePayload {
+  chequeNo: string;
+  direction: 'received' | 'issued';
+  businessUnitId: string;
+  partyId: string;
+  bankName: string;
+  chequeDate: string;
+  amount: number;
+  referenceNo?: string;
+  notes?: string;
+}
+
+export interface NewWarehousePayload {
+  code: string;
+  name: string;
+  businessUnitId: string;
+  address: string;
+  managerName: string;
+  phone: string;
+  capacityUnits: number;
+}
+
+export interface NewStockTransferPayload {
+  transferDate: string;
+  fromWarehouseId: string;
+  toWarehouseId: string;
+  gradeId: string;
+  quantity: number;
+  driverInfo?: string;
+  notes?: string;
+}
+
+export interface NewFixedAssetPayload {
+  assetCode: string;
+  name: string;
+  category: string;
+  businessUnitId: string;
+  purchaseDate: string;
+  purchaseCost: number;
+  depreciationRatePct: number;
+  salvageValue: number;
+  location?: string;
+  notes?: string;
+}
+
+export interface RegisterUserPayload {
+  displayName: string;
+  identifier: string;
+  password: string;
+  confirmPassword: string;
+  phone?: string;
+  requestedNote?: string;
+}
+
 export interface ToastMessage {
   id: string;
   text: string;
@@ -281,6 +380,9 @@ interface MandiStoreContextValue {
   loadingData: boolean;
   firebaseUser: User | null;
   role: UserRole;
+  approvalStatus: ApprovalStatus;
+  currentUserProfile: UserProfile | null;
+  userProfiles: UserProfile[];
   portalView: 'admin' | 'seller';
   setPortalView: (view: 'admin' | 'seller') => void;
   activeSellerId: string;
@@ -289,6 +391,12 @@ interface MandiStoreContextValue {
   setActiveBusinessUnit: (unitId: string) => void;
   businessUnits: BusinessUnit[];
   signInWithGoogle: () => Promise<void>;
+  signInWithPassword: (identifier: string, password: string) => Promise<void>;
+  registerNewUser: (payload: RegisterUserPayload) => Promise<{ approvalStatus: ApprovalStatus; username: string }>;
+  approveUserAccount: (targetUid: string, assignedRole: UserRole, sellerId?: string) => Promise<void>;
+  rejectUserAccount: (targetUid: string) => Promise<void>;
+  refreshApprovalStatus: () => Promise<void>;
+  createDemoPendingUser: (payload: { displayName: string; username: string; phone?: string; requestedNote?: string }) => Promise<void>;
   startDemoMode: (initialPortal?: 'admin' | 'seller') => void;
   logout: () => Promise<void>;
   resetDemoData: () => void;
@@ -296,7 +404,7 @@ interface MandiStoreContextValue {
   seedCloudWithSampleData: () => Promise<void>;
   toast: ToastMessage | null;
   showToast: (text: string, tone?: ToastMessage['tone']) => void;
-  // Collections
+  // Collections (26 Total Enterprise Tables)
   settings: BusinessSettings;
   suppliers: Supplier[];
   shipments: Shipment[];
@@ -313,6 +421,14 @@ interface MandiStoreContextValue {
   returnNotes: ReturnNote[];
   staffMembers: StaffMember[];
   payrollEntries: PayrollEntry[];
+  auditLogs: AuditLogEntry[];
+  fiscalYears: FiscalYearRecord[];
+  backupSnapshots: BackupSnapshot[];
+  quotations: QuotationRecord[];
+  cheques: ChequeRecord[];
+  warehouses: WarehouseLocation[];
+  stockTransfers: StockTransfer[];
+  fixedAssets: FixedAsset[];
   // Actions
   logShipment: (payload: NewShipmentPayload) => Promise<Shipment>;
   recordSupplierPayment: (
@@ -346,6 +462,22 @@ interface MandiStoreContextValue {
   addStaffMember: (payload: NewStaffMemberPayload) => Promise<StaffMember>;
   toggleStaffStatus: (staffId: string) => Promise<void>;
   recordPayrollPayment: (payload: NewPayrollPaymentPayload) => Promise<PayrollEntry>;
+  // Enterprise Governance, Quotes, PDC, Multi-Godown & Fixed Assets Actions
+  createFiscalYear: (payload: NewFiscalYearPayload) => Promise<FiscalYearRecord>;
+  toggleFiscalYearLock: (fyId: string) => Promise<void>;
+  exportFullDatabaseBackup: (notes?: string) => Promise<BackupSnapshot>;
+  restoreDatabaseBackup: (rawJsonText: string) => Promise<{ restoredRecords: number }>;
+  createQuotation: (payload: NewQuotationPayload) => Promise<QuotationRecord>;
+  updateQuotationStatus: (quoteId: string, status: QuotationRecord['status']) => Promise<void>;
+  convertQuotationToSalesBill: (quoteId: string, nagadPaid: number) => Promise<Order>;
+  addCheque: (payload: NewChequePayload) => Promise<ChequeRecord>;
+  updateChequeStatus: (chequeId: string, status: ChequeRecord['status']) => Promise<void>;
+  addWarehouse: (payload: NewWarehousePayload) => Promise<WarehouseLocation>;
+  toggleWarehouseStatus: (warehouseId: string) => Promise<void>;
+  createStockTransfer: (payload: NewStockTransferPayload) => Promise<StockTransfer>;
+  updateStockTransferStatus: (transferId: string, status: StockTransfer['status']) => Promise<void>;
+  addFixedAsset: (payload: NewFixedAssetPayload) => Promise<FixedAsset>;
+  toggleFixedAssetStatus: (assetId: string) => Promise<void>;
 }
 
 const MandiStoreContext = createContext<MandiStoreContextValue | null>(null);
@@ -375,6 +507,17 @@ function loadDemoFromStorage(): SeedDataset {
           returnNotes: Array.isArray(parsed.returnNotes) ? parsed.returnNotes : [],
           staffMembers: Array.isArray(parsed.staffMembers) ? parsed.staffMembers : [],
           payrollEntries: Array.isArray(parsed.payrollEntries) ? parsed.payrollEntries : [],
+          auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
+          fiscalYears:
+            Array.isArray(parsed.fiscalYears) && parsed.fiscalYears.length > 0
+              ? parsed.fiscalYears
+              : fresh.fiscalYears,
+          backupSnapshots: Array.isArray(parsed.backupSnapshots) ? parsed.backupSnapshots : [],
+          quotations: Array.isArray(parsed.quotations) ? parsed.quotations : [],
+          cheques: Array.isArray(parsed.cheques) ? parsed.cheques : [],
+          warehouses: Array.isArray(parsed.warehouses) ? parsed.warehouses : [],
+          stockTransfers: Array.isArray(parsed.stockTransfers) ? parsed.stockTransfers : [],
+          fixedAssets: Array.isArray(parsed.fixedAssets) ? parsed.fixedAssets : [],
         };
       }
     }
@@ -397,6 +540,26 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     return 'gate';
   });
   const [role, setRole] = useState<UserRole>('admin');
+  const [approvalStatus, setApprovalStatus] = useState<ApprovalStatus>('approved');
+  const [currentUserProfile, setCurrentUserProfile] = useState<UserProfile | null>(null);
+  const [userProfiles, setUserProfiles] = useState<UserProfile[]>([
+    {
+      uid: 'local-admin',
+      username: 'admin',
+      displayName: 'Primary Admin',
+      email: 'admin@vyaparkhata.local',
+      role: 'admin',
+      approvalStatus: 'approved',
+      approvedBy: 'System Bootstrap',
+      approvedAt: '2026-01-01T00:00:00.000Z',
+    },
+  ]);
+  const pendingRegistrationRef = useRef<{
+    displayName: string;
+    username: string;
+    phone: string;
+    requestedNote: string;
+  } | null>(null);
   const [portalView, setPortalView] = useState<'admin' | 'seller'>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
@@ -426,6 +589,14 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [returnNotes, setReturnNotes] = useState<ReturnNote[]>(initialDemo.returnNotes);
   const [staffMembers, setStaffMembers] = useState<StaffMember[]>(initialDemo.staffMembers);
   const [payrollEntries, setPayrollEntries] = useState<PayrollEntry[]>(initialDemo.payrollEntries);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(initialDemo.auditLogs);
+  const [fiscalYears, setFiscalYears] = useState<FiscalYearRecord[]>(initialDemo.fiscalYears);
+  const [backupSnapshots, setBackupSnapshots] = useState<BackupSnapshot[]>(initialDemo.backupSnapshots);
+  const [quotations, setQuotations] = useState<QuotationRecord[]>(initialDemo.quotations);
+  const [cheques, setCheques] = useState<ChequeRecord[]>(initialDemo.cheques);
+  const [warehouses, setWarehouses] = useState<WarehouseLocation[]>(initialDemo.warehouses);
+  const [stockTransfers, setStockTransfers] = useState<StockTransfer[]>(initialDemo.stockTransfers);
+  const [fixedAssets, setFixedAssets] = useState<FixedAsset[]>(initialDemo.fixedAssets);
   const [activeSellerId, setActiveSellerId] = useState<string>(initialDemo.sellers[0]?.id || '');
 
   const businessUnits = useMemo<BusinessUnit[]>(
@@ -462,6 +633,14 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         returnNotes,
         staffMembers,
         payrollEntries,
+        auditLogs,
+        fiscalYears,
+        backupSnapshots,
+        quotations,
+        cheques,
+        warehouses,
+        stockTransfers,
+        fixedAssets,
       };
       window.localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(snapshot));
     } catch {
@@ -485,6 +664,14 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     returnNotes,
     staffMembers,
     payrollEntries,
+    auditLogs,
+    fiscalYears,
+    backupSnapshots,
+    quotations,
+    cheques,
+    warehouses,
+    stockTransfers,
+    fixedAssets,
   ]);
 
   // Listen to Firebase Auth state
@@ -495,10 +682,10 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         setMode('cloud');
         setLoadingData(true);
         try {
-          const isBootstrappedAdmin =
-            user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL && user.emailVerified;
+          const isBootstrappedAdmin = isBootstrappedAdminEmail(user.email, user.emailVerified);
 
           let resolvedRole: UserRole = isBootstrappedAdmin ? 'admin' : 'seller';
+          let resolvedApproval: ApprovalStatus = isBootstrappedAdmin ? 'approved' : 'pending';
           let linkedSellerId = '';
 
           if (!isBootstrappedAdmin) {
@@ -506,6 +693,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               const adminSnap = await getDoc(doc(db, 'admins', user.uid));
               if (adminSnap.exists()) {
                 resolvedRole = 'admin';
+                resolvedApproval = 'approved';
               }
             } catch {
               // not an admin
@@ -514,30 +702,74 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
           const userRef = doc(db, 'users', user.uid);
           const userSnap = await getDoc(userRef);
+          const pendingMeta = pendingRegistrationRef.current;
+          pendingRegistrationRef.current = null;
+
           if (userSnap.exists()) {
-            const uData = userSnap.data();
+            const uData = userSnap.data() as Partial<UserProfile>;
             if (uData.role === 'admin' || isBootstrappedAdmin) {
               resolvedRole = 'admin';
+            }
+            if (isBootstrappedAdmin) {
+              resolvedApproval = 'approved';
+            } else if (
+              uData.approvalStatus === 'approved' ||
+              uData.approvalStatus === 'pending' ||
+              uData.approvalStatus === 'rejected'
+            ) {
+              resolvedApproval = uData.approvalStatus;
+            } else {
+              // Legacy profile without approvalStatus field
+              resolvedApproval = resolvedRole === 'admin' ? 'approved' : 'pending';
             }
             if (typeof uData.sellerId === 'string') {
               linkedSellerId = uData.sellerId;
             }
+            setCurrentUserProfile({
+              uid: user.uid,
+              username: uData.username || extractDisplayUsername(user.email),
+              displayName: uData.displayName || user.displayName || extractDisplayUsername(user.email),
+              email: uData.email || user.email || '',
+              phone: uData.phone || '',
+              role: resolvedRole,
+              approvalStatus: resolvedApproval,
+              requestedNote: uData.requestedNote || '',
+              approvedBy: uData.approvedBy || '',
+              approvedAt: uData.approvedAt || '',
+              sellerId: linkedSellerId,
+            });
           } else {
+            const profilePayload: Omit<UserProfile, 'createdAt' | 'updatedAt'> = {
+              uid: user.uid,
+              username: (pendingMeta?.username || extractDisplayUsername(user.email)).slice(0, 48),
+              displayName: (
+                pendingMeta?.displayName ||
+                user.displayName ||
+                extractDisplayUsername(user.email) ||
+                'Vyapar User'
+              ).slice(0, 120),
+              email: (user.email || 'user@vyaparkhata.local').slice(0, 200),
+              phone: (pendingMeta?.phone || '').slice(0, 24),
+              role: resolvedRole,
+              approvalStatus: resolvedApproval,
+              requestedNote: (pendingMeta?.requestedNote || '').slice(0, 240),
+              approvedBy: isBootstrappedAdmin ? 'System Bootstrap' : '',
+              approvedAt: isBootstrappedAdmin ? new Date().toISOString() : '',
+              sellerId: linkedSellerId,
+            };
             await setDoc(
               userRef,
               stripUndefined({
-                uid: user.uid,
-                displayName: (user.displayName || user.email?.split('@')[0] || 'Vyapar User').slice(0, 120),
-                email: (user.email || 'user@vyaparkhata.local').slice(0, 200),
-                role: resolvedRole,
-                sellerId: linkedSellerId,
+                ...profilePayload,
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
               })
             );
+            setCurrentUserProfile(profilePayload);
           }
 
           setRole(resolvedRole);
+          setApprovalStatus(resolvedApproval);
           setPortalView(resolvedRole === 'admin' ? 'admin' : 'seller');
           if (linkedSellerId) {
             setActiveSellerId(linkedSellerId);
@@ -547,15 +779,63 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         } finally {
           setLoadingData(false);
         }
+      } else {
+        setCurrentUserProfile(null);
       }
       setAuthReady(true);
     });
     return unsub;
   }, []);
 
-  // Attach live Firestore listeners ONLY when authenticated and role is resolved in cloud mode
+  // Watch own user profile in Cloud mode so Admin approval unlocks access immediately
   useEffect(() => {
-    if (!authReady || loadingData || mode !== 'cloud' || !firebaseUser) return;
+    if (!authReady || mode !== 'cloud' || !firebaseUser) return;
+    const isBootstrappedAdmin = isBootstrappedAdminEmail(
+      firebaseUser.email,
+      firebaseUser.emailVerified
+    );
+    const unsub = onSnapshot(
+      doc(db, 'users', firebaseUser.uid),
+      (snap) => {
+        if (!snap.exists()) return;
+        const uData = snap.data() as Partial<UserProfile>;
+        const nextRole: UserRole =
+          isBootstrappedAdmin || uData.role === 'admin' ? 'admin' : 'seller';
+        const nextApproval: ApprovalStatus = isBootstrappedAdmin
+          ? 'approved'
+          : uData.approvalStatus === 'approved' || uData.approvalStatus === 'rejected'
+            ? uData.approvalStatus
+            : 'pending';
+        setRole(nextRole);
+        setApprovalStatus(nextApproval);
+        setPortalView(nextRole === 'admin' ? 'admin' : 'seller');
+        if (typeof uData.sellerId === 'string' && uData.sellerId) {
+          setActiveSellerId(uData.sellerId);
+        }
+        setCurrentUserProfile({
+          uid: firebaseUser.uid,
+          username: uData.username || extractDisplayUsername(firebaseUser.email),
+          displayName: uData.displayName || firebaseUser.displayName || extractDisplayUsername(firebaseUser.email),
+          email: uData.email || firebaseUser.email || '',
+          phone: uData.phone || '',
+          role: nextRole,
+          approvalStatus: nextApproval,
+          requestedNote: uData.requestedNote || '',
+          approvedBy: uData.approvedBy || '',
+          approvedAt: uData.approvedAt || '',
+          sellerId: uData.sellerId || '',
+        });
+      },
+      () => {
+        // handled by auth bootstrap
+      }
+    );
+    return unsub;
+  }, [authReady, firebaseUser, mode]);
+
+  // Attach live Firestore listeners ONLY when authenticated, approved, and role is resolved in cloud mode
+  useEffect(() => {
+    if (!authReady || loadingData || mode !== 'cloud' || !firebaseUser || approvalStatus !== 'approved') return;
 
     const unsubscribers: (() => void)[] = [];
     const uid = firebaseUser.uid;
@@ -751,6 +1031,134 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           (err) => handleFirestoreError(err, OperationType.LIST, 'payrollEntries')
         )
       );
+      unsubscribers.push(
+        onSnapshot(
+          query(collection(db, 'auditLogs'), limit(150)),
+          (snap) => {
+            const rows = snap.docs
+              .map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLogEntry, 'id'>) }))
+              .sort((a, b) => (b.createdAtIso || '').localeCompare(a.createdAtIso || ''));
+            setAuditLogs(rows);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'auditLogs')
+        )
+      );
+      unsubscribers.push(
+        onSnapshot(
+          query(collection(db, 'fiscalYears'), limit(40)),
+          (snap) => {
+            const rows = snap.docs
+              .map((d) => ({ id: d.id, ...(d.data() as Omit<FiscalYearRecord, 'id'>) }))
+              .sort((a, b) => b.startDate.localeCompare(a.startDate));
+            setFiscalYears(rows);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'fiscalYears')
+        )
+      );
+      unsubscribers.push(
+        onSnapshot(
+          query(collection(db, 'backupSnapshots'), limit(50)),
+          (snap) => {
+            const rows = snap.docs
+              .map((d) => ({ id: d.id, ...(d.data() as Omit<BackupSnapshot, 'id'>) }))
+              .sort((a, b) => (b.createdAtIso || '').localeCompare(a.createdAtIso || ''));
+            setBackupSnapshots(rows);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'backupSnapshots')
+        )
+      );
+      unsubscribers.push(
+        onSnapshot(
+          query(collection(db, 'quotations'), limit(120)),
+          (snap) => {
+            const rows = snap.docs
+              .map((d) => ({ id: d.id, ...(d.data() as Omit<QuotationRecord, 'id'>) }))
+              .sort((a, b) => b.issueDate.localeCompare(a.issueDate));
+            setQuotations(rows);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'quotations')
+        )
+      );
+      unsubscribers.push(
+        onSnapshot(
+          query(collection(db, 'cheques'), limit(150)),
+          (snap) => {
+            const rows = snap.docs
+              .map((d) => ({ id: d.id, ...(d.data() as Omit<ChequeRecord, 'id'>) }))
+              .sort((a, b) => a.chequeDate.localeCompare(b.chequeDate));
+            setCheques(rows);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'cheques')
+        )
+      );
+      unsubscribers.push(
+        onSnapshot(
+          query(collection(db, 'warehouses'), limit(60)),
+          (snap) => {
+            const rows = snap.docs
+              .map((d) => ({ id: d.id, ...(d.data() as Omit<WarehouseLocation, 'id'>) }))
+              .sort((a, b) => a.code.localeCompare(b.code));
+            setWarehouses(rows);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'warehouses')
+        )
+      );
+      unsubscribers.push(
+        onSnapshot(
+          query(collection(db, 'stockTransfers'), limit(120)),
+          (snap) => {
+            const rows = snap.docs
+              .map((d) => ({ id: d.id, ...(d.data() as Omit<StockTransfer, 'id'>) }))
+              .sort((a, b) => b.transferDate.localeCompare(a.transferDate));
+            setStockTransfers(rows);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'stockTransfers')
+        )
+      );
+      unsubscribers.push(
+        onSnapshot(
+          query(collection(db, 'fixedAssets'), limit(100)),
+          (snap) => {
+            const rows = snap.docs
+              .map((d) => ({ id: d.id, ...(d.data() as Omit<FixedAsset, 'id'>) }))
+              .sort((a, b) => a.assetCode.localeCompare(b.assetCode));
+            setFixedAssets(rows);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'fixedAssets')
+        )
+      );
+      unsubscribers.push(
+        onSnapshot(
+          query(collection(db, 'users'), limit(150)),
+          (snap) => {
+            const rows = snap.docs.map((d) => {
+              const data = d.data() as Partial<UserProfile>;
+              return {
+                uid: data.uid || d.id,
+                username: data.username || extractDisplayUsername(data.email),
+                displayName: data.displayName || 'User',
+                email: data.email || '',
+                phone: data.phone || '',
+                role: data.role === 'admin' ? 'admin' : 'seller',
+                approvalStatus:
+                  data.approvalStatus === 'approved' || data.approvalStatus === 'rejected'
+                    ? data.approvalStatus
+                    : data.role === 'admin'
+                      ? 'approved'
+                      : 'pending',
+                requestedNote: data.requestedNote || '',
+                approvedBy: data.approvedBy || '',
+                approvedAt: data.approvedAt || '',
+                sellerId: data.sellerId || '',
+                createdAt: data.createdAt,
+                updatedAt: data.updatedAt,
+              } as UserProfile;
+            });
+            setUserProfiles(rows);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'users')
+        )
+      );
     } else {
       unsubscribers.push(
         onSnapshot(
@@ -792,7 +1200,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     return () => {
       unsubscribers.forEach((fn) => fn());
     };
-  }, [authReady, loadingData, mode, firebaseUser, role]);
+  }, [authReady, loadingData, mode, firebaseUser, role, approvalStatus]);
 
   const signInWithGoogle = useCallback(async () => {
     try {
@@ -800,9 +1208,91 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       showToast('Signed in to VyaparKhata Cloud');
     } catch (err) {
       console.error('Google Sign-In failed:', err);
-      showToast('Sign-in was cancelled or blocked. You can also explore Demo mode.', 'warning');
+      showToast(mapFirebaseAuthError(err), 'warning');
     }
   }, [showToast]);
+
+  const signInWithPassword = useCallback(
+    async (identifier: string, password: string) => {
+      const normalized = normalizeLoginIdentifier(identifier);
+      if (!normalized.ok) {
+        throw new Error(normalized.error || 'Invalid username or email.');
+      }
+      if (!password) {
+        throw new Error('Please enter your password.');
+      }
+      try {
+        await signInWithEmailAndPassword(auth, normalized.email, password);
+        showToast(`Signed in as ${normalized.username}`);
+      } catch (err) {
+        throw new Error(mapFirebaseAuthError(err));
+      }
+    },
+    [showToast]
+  );
+
+  const registerNewUser = useCallback(
+    async (payload: RegisterUserPayload): Promise<{ approvalStatus: ApprovalStatus; username: string }> => {
+      const check = validateRegistrationInput(payload);
+      if (!check.valid || !check.email || !check.username) {
+        throw new Error(check.error || 'Please check your registration details.');
+      }
+
+      pendingRegistrationRef.current = {
+        displayName: payload.displayName.trim().slice(0, 120),
+        username: check.username,
+        phone: (payload.phone || '').trim().slice(0, 24),
+        requestedNote: (payload.requestedNote || '').trim().slice(0, 240),
+      };
+
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, check.email, payload.password);
+        try {
+          await updateProfile(cred.user, { displayName: payload.displayName.trim().slice(0, 120) });
+        } catch {
+          // non-blocking profile displayName sync
+        }
+        const isBootstrap = isBootstrappedAdminEmail(check.email, cred.user.emailVerified);
+        const status: ApprovalStatus = isBootstrap ? 'approved' : 'pending';
+        showToast(
+          isBootstrap
+            ? `Admin account "${check.username}" created & activated!`
+            : `Account "${check.username}" created — waiting for Admin approval.`,
+          isBootstrap ? 'success' : 'info'
+        );
+        return { approvalStatus: status, username: check.username };
+      } catch (err) {
+        pendingRegistrationRef.current = null;
+        throw new Error(mapFirebaseAuthError(err));
+      }
+    },
+    [showToast]
+  );
+
+  const refreshApprovalStatus = useCallback(async () => {
+    if (mode !== 'cloud' || !firebaseUser) return;
+    try {
+      const snap = await getDoc(doc(db, 'users', firebaseUser.uid));
+      if (!snap.exists()) return;
+      const uData = snap.data() as Partial<UserProfile>;
+      const isBootstrap = isBootstrappedAdminEmail(firebaseUser.email, firebaseUser.emailVerified);
+      const nextStatus: ApprovalStatus = isBootstrap
+        ? 'approved'
+        : uData.approvalStatus === 'approved' || uData.approvalStatus === 'rejected'
+          ? uData.approvalStatus
+          : 'pending';
+      setApprovalStatus(nextStatus);
+      if (nextStatus === 'approved') {
+        showToast('Your account is approved! Loading workspace...');
+      } else if (nextStatus === 'rejected') {
+        showToast('Access request was declined by Admin.', 'warning');
+      } else {
+        showToast('Still pending Admin approval.', 'info');
+      }
+    } catch {
+      showToast('Could not check status right now.', 'warning');
+    }
+  }, [firebaseUser, mode, showToast]);
 
   const startDemoMode = useCallback((initialPortal: 'admin' | 'seller' = 'admin') => {
     const data = loadDemoFromStorage();
@@ -822,6 +1312,14 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setReturnNotes(data.returnNotes);
     setStaffMembers(data.staffMembers);
     setPayrollEntries(data.payrollEntries);
+    setAuditLogs(data.auditLogs);
+    setFiscalYears(data.fiscalYears);
+    setBackupSnapshots(data.backupSnapshots);
+    setQuotations(data.quotations);
+    setCheques(data.cheques);
+    setWarehouses(data.warehouses);
+    setStockTransfers(data.stockTransfers);
+    setFixedAssets(data.fixedAssets);
     setActiveSellerId(data.sellers[0]?.id || 'sel-kalimati-1');
     setRole('admin');
     setPortalView(initialPortal);
@@ -853,6 +1351,14 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setReturnNotes(fresh.returnNotes);
     setStaffMembers(fresh.staffMembers);
     setPayrollEntries(fresh.payrollEntries);
+    setAuditLogs(fresh.auditLogs);
+    setFiscalYears(fresh.fiscalYears);
+    setBackupSnapshots(fresh.backupSnapshots);
+    setQuotations(fresh.quotations);
+    setCheques(fresh.cheques);
+    setWarehouses(fresh.warehouses);
+    setStockTransfers(fresh.stockTransfers);
+    setFixedAssets(fresh.fixedAssets);
     setActiveSellerId('');
     setActiveBusinessUnit('all');
     try {
@@ -889,6 +1395,11 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       'returnNotes',
       'staffMembers',
       'payrollEntries',
+      'quotations',
+      'cheques',
+      'warehouses',
+      'stockTransfers',
+      'fixedAssets',
       'glAccounts',
     ];
 
@@ -914,6 +1425,19 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const { id, ...rest } = gl;
         glBatch.set(doc(db, 'glAccounts', id), stripUndefined({ ...rest, createdAt: nowTs, updatedAt: nowTs }));
       }
+      const auditId = generateDocId('aud');
+      glBatch.set(
+        doc(db, 'auditLogs', auditId),
+        stripUndefined({
+          actorEmail: (firebaseUser?.email || BOOTSTRAPPED_USERNAME_ADMIN_EMAIL).slice(0, 200),
+          module: 'Workspace',
+          action: 'clear',
+          referenceNo: 'RESET-0',
+          summary: 'Cleared operational collections and reset Chart of Accounts to Rs. 0',
+          createdAtIso: new Date().toISOString(),
+          createdAt: nowTs,
+        })
+      );
       await glBatch.commit();
 
       setActiveSellerId('');
@@ -922,7 +1446,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, 'workspace-clear');
     }
-  }, [mode, resetDemoData, role, showToast]);
+  }, [firebaseUser?.email, mode, resetDemoData, role, showToast]);
 
   const seedCloudWithSampleData = useCallback(async () => {
     if (mode !== 'cloud' || role !== 'admin') return;
@@ -2636,12 +3160,1079 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [glAccounts, mode, showToast, staffMembers, subledgers]
   );
 
+  const appendAuditLog = useCallback(
+    async (
+      moduleName: string,
+      action: AuditLogEntry['action'],
+      summary: string,
+      referenceNo?: string
+    ) => {
+      const id = generateDocId('aud');
+      const createdAtIso = new Date().toISOString();
+      const entry: AuditLogEntry = {
+        id,
+        actorEmail: (firebaseUser?.email || 'local-admin@vyaparkhata.erp').slice(0, 200),
+        module: moduleName.slice(0, 64),
+        action,
+        referenceNo: (referenceNo || '').slice(0, 64),
+        summary: summary.slice(0, 280),
+        createdAtIso,
+      };
+      if (mode === 'demo') {
+        setAuditLogs((prev) => [entry, ...prev].slice(0, 200));
+        return;
+      }
+      try {
+        const { id: _id, ...data } = entry;
+        await setDoc(doc(db, 'auditLogs', id), stripUndefined({ ...data, createdAt: serverTimestamp() }));
+      } catch {
+        // non-blocking audit log write
+      }
+    },
+    [firebaseUser?.email, mode]
+  );
+
+  const assertDateNotLocked = useCallback(
+    (isoDate: string) => {
+      const locked = findLockedFiscalYearForDate(isoDate, fiscalYears);
+      if (locked) {
+        throw new Error(
+          `Period locked: ${locked.label} (${locked.startDate} to ${locked.endDate}) is locked against new entries.`
+        );
+      }
+    },
+    [fiscalYears]
+  );
+
+  const createFiscalYear = useCallback(
+    async (payload: NewFiscalYearPayload): Promise<FiscalYearRecord> => {
+      const label = payload.label.trim().slice(0, 48);
+      if (label.length < 3) throw new Error('Fiscal year label is required.');
+      if (!payload.startDate || !payload.endDate || payload.endDate <= payload.startDate) {
+        throw new Error('End date must be after start date.');
+      }
+      const id = generateDocId('fy');
+      const record: FiscalYearRecord = {
+        id,
+        label,
+        startDate: payload.startDate,
+        endDate: payload.endDate,
+        status: 'open',
+        notes: payload.notes?.trim().slice(0, 240) || '',
+      };
+
+      if (mode === 'demo') {
+        setFiscalYears((prev) => [record, ...prev]);
+        await appendAuditLog('Fiscal Years', 'create', `Created fiscal period ${label} (${payload.startDate} to ${payload.endDate})`, label);
+        showToast(`Fiscal Year ${label} created.`);
+        return record;
+      }
+
+      try {
+        const { id: _id, ...data } = record;
+        const nowTs = serverTimestamp();
+        await setDoc(doc(db, 'fiscalYears', id), stripUndefined({ ...data, createdAt: nowTs, updatedAt: nowTs }));
+        await appendAuditLog('Fiscal Years', 'create', `Created fiscal period ${label}`, label);
+        showToast(`Fiscal Year ${label} created.`);
+        return record;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `fiscalYears/${id}`);
+      }
+    },
+    [appendAuditLog, mode, showToast]
+  );
+
+  const toggleFiscalYearLock = useCallback(
+    async (fyId: string) => {
+      const target = fiscalYears.find((f) => f.id === fyId);
+      if (!target) return;
+      const nextStatus: FiscalYearRecord['status'] = target.status === 'locked' ? 'open' : 'locked';
+      const lockedAt = nextStatus === 'locked' ? new Date().toISOString() : '';
+
+      if (mode === 'demo') {
+        setFiscalYears((prev) =>
+          prev.map((f) => (f.id === fyId ? { ...f, status: nextStatus, lockedAt } : f))
+        );
+        await appendAuditLog(
+          'Fiscal Years',
+          nextStatus === 'locked' ? 'lock' : 'unlock',
+          `${nextStatus === 'locked' ? 'Locked' : 'Re-opened'} accounting period ${target.label}`,
+          target.label
+        );
+        showToast(`${target.label} is now ${nextStatus === 'locked' ? 'LOCKED' : 'OPEN'}.`);
+        return;
+      }
+
+      try {
+        const { id: _id, createdAt: _c, updatedAt: _u, ...rest } = target;
+        await updateDoc(
+          doc(db, 'fiscalYears', fyId),
+          stripUndefined({ ...rest, status: nextStatus, lockedAt, updatedAt: serverTimestamp() })
+        );
+        await appendAuditLog(
+          'Fiscal Years',
+          nextStatus === 'locked' ? 'lock' : 'unlock',
+          `${nextStatus === 'locked' ? 'Locked' : 'Re-opened'} accounting period ${target.label}`,
+          target.label
+        );
+        showToast(`${target.label} is now ${nextStatus === 'locked' ? 'LOCKED' : 'OPEN'}.`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `fiscalYears/${fyId}`);
+      }
+    },
+    [appendAuditLog, fiscalYears, mode, showToast]
+  );
+
+  const exportFullDatabaseBackup = useCallback(
+    async (notes?: string): Promise<BackupSnapshot> => {
+      const exportedAt = new Date().toISOString();
+      const backupPayload: Record<string, unknown> = {
+        settings,
+        suppliers,
+        shipments,
+        stockBatches,
+        spoilageLogs,
+        mandiRates,
+        sellers,
+        orders,
+        ledgerEntries,
+        glAccounts,
+        subledgers,
+        vouchers,
+        expenses,
+        returnNotes,
+        staffMembers,
+        payrollEntries,
+        fiscalYears,
+        quotations,
+        cheques,
+        warehouses,
+        stockTransfers,
+        fixedAssets,
+        auditLogs,
+      };
+      const { envelope, metadata } = createFullBackupEnvelope(
+        settings.firmName,
+        backupPayload,
+        exportedAt
+      );
+
+      // Trigger downloadable JSON file in browser
+      const blob = new Blob([JSON.stringify(envelope, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `vyaparkhata-backup-${exportedAt.slice(0, 10)}-${metadata.checksum.slice(0, 4)}.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      URL.revokeObjectURL(url);
+
+      const id = generateDocId('bkp');
+      const snap: BackupSnapshot = {
+        id,
+        backupCode: metadata.backupCode,
+        createdByEmail: (firebaseUser?.email || 'local-admin@vyaparkhata.erp').slice(0, 200),
+        totalTables: metadata.totalTables,
+        totalRecords: metadata.totalRecords,
+        checksum: metadata.checksum,
+        notes: (notes?.trim() || metadata.notes || '').slice(0, 240),
+        createdAtIso: exportedAt,
+      };
+
+      if (mode === 'demo') {
+        setBackupSnapshots((prev) => [snap, ...prev]);
+        await appendAuditLog('Backup & Restore', 'backup', `Exported full backup ${snap.backupCode} (${snap.totalRecords} records, checksum ${snap.checksum})`, snap.backupCode);
+        showToast(`Full JSON Backup ${snap.backupCode} downloaded (${snap.totalRecords} records).`);
+        return snap;
+      }
+
+      try {
+        const { id: _id, ...data } = snap;
+        await setDoc(doc(db, 'backupSnapshots', id), stripUndefined({ ...data, createdAt: serverTimestamp() }));
+        await appendAuditLog('Backup & Restore', 'backup', `Exported full backup ${snap.backupCode} (${snap.totalRecords} records)`, snap.backupCode);
+        showToast(`Full JSON Backup ${snap.backupCode} downloaded & logged to Cloud.`);
+        return snap;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `backupSnapshots/${id}`);
+      }
+    },
+    [
+      appendAuditLog,
+      auditLogs,
+      cheques,
+      expenses,
+      firebaseUser?.email,
+      fiscalYears,
+      fixedAssets,
+      glAccounts,
+      ledgerEntries,
+      mandiRates,
+      mode,
+      orders,
+      payrollEntries,
+      quotations,
+      returnNotes,
+      sellers,
+      settings,
+      shipments,
+      showToast,
+      spoilageLogs,
+      staffMembers,
+      stockBatches,
+      stockTransfers,
+      subledgers,
+      suppliers,
+      vouchers,
+      warehouses,
+    ]
+  );
+
+  const restoreDatabaseBackup = useCallback(
+    async (rawJsonText: string): Promise<{ restoredRecords: number }> => {
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(rawJsonText);
+      } catch {
+        throw new Error('Selected file is not valid JSON.');
+      }
+
+      const check = validateBackupEnvelope(parsedJson);
+      if (!check.valid || !check.envelope) {
+        throw new Error(check.error || 'Backup verification failed.');
+      }
+
+      const d = check.envelope.data as Partial<SeedDataset>;
+
+      if (mode === 'demo') {
+        if (d.settings) setSettings(d.settings);
+        if (Array.isArray(d.suppliers)) setSuppliers(d.suppliers);
+        if (Array.isArray(d.shipments)) setShipments(d.shipments);
+        if (Array.isArray(d.stockBatches)) setStockBatches(d.stockBatches);
+        if (Array.isArray(d.spoilageLogs)) setSpoilageLogs(d.spoilageLogs);
+        if (Array.isArray(d.mandiRates)) setMandiRates(d.mandiRates);
+        if (Array.isArray(d.sellers)) setSellers(d.sellers);
+        if (Array.isArray(d.orders)) setOrders(d.orders);
+        if (Array.isArray(d.ledgerEntries)) setLedgerEntries(d.ledgerEntries);
+        if (Array.isArray(d.glAccounts) && d.glAccounts.length > 0) setGlAccounts(d.glAccounts);
+        if (Array.isArray(d.subledgers)) setSubledgers(d.subledgers);
+        if (Array.isArray(d.vouchers)) setVouchers(d.vouchers);
+        if (Array.isArray(d.expenses)) setExpenses(d.expenses);
+        if (Array.isArray(d.returnNotes)) setReturnNotes(d.returnNotes);
+        if (Array.isArray(d.staffMembers)) setStaffMembers(d.staffMembers);
+        if (Array.isArray(d.payrollEntries)) setPayrollEntries(d.payrollEntries);
+        if (Array.isArray(d.fiscalYears) && d.fiscalYears.length > 0) setFiscalYears(d.fiscalYears);
+        if (Array.isArray(d.quotations)) setQuotations(d.quotations);
+        if (Array.isArray(d.cheques)) setCheques(d.cheques);
+        if (Array.isArray(d.warehouses)) setWarehouses(d.warehouses);
+        if (Array.isArray(d.stockTransfers)) setStockTransfers(d.stockTransfers);
+        if (Array.isArray(d.fixedAssets)) setFixedAssets(d.fixedAssets);
+        await appendAuditLog(
+          'Backup & Restore',
+          'restore',
+          `Restored verified backup (${check.envelope.totalRecords} records, checksum ${check.envelope.checksum})`,
+          check.envelope.checksum
+        );
+        showToast(`Backup restored cleanly (${check.envelope.totalRecords} records verified).`);
+        return { restoredRecords: check.envelope.totalRecords };
+      }
+
+      if (role !== 'admin') {
+        throw new Error('Only Admin can restore a Cloud database backup.');
+      }
+
+      const collectionOrder: { key: keyof SeedDataset; col: string; hasUpdatedAt: boolean }[] = [
+        { key: 'glAccounts', col: 'glAccounts', hasUpdatedAt: true },
+        { key: 'suppliers', col: 'suppliers', hasUpdatedAt: false },
+        { key: 'mandiRates', col: 'mandiRates', hasUpdatedAt: true },
+        { key: 'sellers', col: 'sellers', hasUpdatedAt: true },
+        { key: 'subledgers', col: 'subledgers', hasUpdatedAt: true },
+        { key: 'warehouses', col: 'warehouses', hasUpdatedAt: true },
+        { key: 'fiscalYears', col: 'fiscalYears', hasUpdatedAt: true },
+        { key: 'shipments', col: 'shipments', hasUpdatedAt: false },
+        { key: 'stockBatches', col: 'stockBatches', hasUpdatedAt: true },
+        { key: 'spoilageLogs', col: 'spoilageLogs', hasUpdatedAt: false },
+        { key: 'orders', col: 'orders', hasUpdatedAt: true },
+        { key: 'ledgerEntries', col: 'ledgerEntries', hasUpdatedAt: false },
+        { key: 'vouchers', col: 'vouchers', hasUpdatedAt: true },
+        { key: 'expenses', col: 'expenses', hasUpdatedAt: false },
+        { key: 'returnNotes', col: 'returnNotes', hasUpdatedAt: false },
+        { key: 'staffMembers', col: 'staffMembers', hasUpdatedAt: true },
+        { key: 'payrollEntries', col: 'payrollEntries', hasUpdatedAt: false },
+        { key: 'quotations', col: 'quotations', hasUpdatedAt: true },
+        { key: 'cheques', col: 'cheques', hasUpdatedAt: true },
+        { key: 'stockTransfers', col: 'stockTransfers', hasUpdatedAt: true },
+        { key: 'fixedAssets', col: 'fixedAssets', hasUpdatedAt: true },
+      ];
+
+      try {
+        const nowTs = serverTimestamp();
+        const writes: { col: string; id: string; payload: Record<string, unknown> }[] = [];
+        for (const item of collectionOrder) {
+          const rows = d[item.key];
+          if (!Array.isArray(rows)) continue;
+          for (const row of rows as unknown as Record<string, unknown>[]) {
+            const docId = typeof row.id === 'string' && row.id.length > 0 ? row.id : generateDocId('rst');
+            const { id: _id, createdAt: _c, updatedAt: _u, ...cleanFields } = row;
+            const payload =
+              item.col === 'mandiRates'
+                ? stripUndefined({ ...cleanFields, updatedAt: nowTs })
+                : item.hasUpdatedAt
+                  ? stripUndefined({ ...cleanFields, createdAt: nowTs, updatedAt: nowTs })
+                  : stripUndefined({ ...cleanFields, createdAt: nowTs });
+            writes.push({ col: item.col, id: docId, payload });
+          }
+        }
+
+        for (let i = 0; i < writes.length; i += 350) {
+          const batch = writeBatch(db);
+          for (const w of writes.slice(i, i + 350)) {
+            batch.set(doc(db, w.col, w.id), w.payload);
+          }
+          await batch.commit();
+        }
+
+        await appendAuditLog(
+          'Backup & Restore',
+          'restore',
+          `Restored ${writes.length} records to Cloud Firestore (checksum ${check.envelope.checksum})`,
+          check.envelope.checksum
+        );
+        showToast(`Cloud Database restored cleanly (${writes.length} records).`);
+        return { restoredRecords: writes.length };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'backup-restore');
+      }
+    },
+    [appendAuditLog, mode, role, showToast]
+  );
+
+  const createQuotation = useCallback(
+    async (payload: NewQuotationPayload): Promise<QuotationRecord> => {
+      assertDateNotLocked(payload.issueDate);
+      const party = sellers.find((s) => s.id === payload.partyId);
+      if (!party) throw new Error('Select a valid party first.');
+      if (!payload.lineItems.length) throw new Error('Add at least one item line.');
+
+      const enrichedLines: OrderLineItem[] = payload.lineItems.slice(0, 15).map((li) => {
+        const rate = mandiRates.find((r) => r.gradeId === li.gradeId);
+        const qty = Math.max(1, Number(li.qty) || 1);
+        const unitRate = Math.max(1, Number(li.unitRate) || rate?.ratePerBora || 1);
+        const discount = Math.max(0, Number(li.discount) || 0);
+        return {
+          gradeId: li.gradeId,
+          gradeName: rate?.gradeName || li.gradeId,
+          qty,
+          piecesPerUnit: rate?.piecesPerBora || 1,
+          unitRate,
+          discount,
+          lineTotal: Math.max(0, roundNpr(qty * unitRate - discount)),
+        };
+      });
+
+      const totals = computeQuotationTotals(enrichedLines, payload.vatEnabled, settings.defaultVatRate ?? 13);
+      const id = generateDocId(payload.docType === 'quotation' ? 'qtn' : 'po');
+      const prefix = payload.docType === 'quotation' ? 'QTN' : 'PO';
+      const docNo = `${prefix}-2026-${Math.floor(100 + Math.random() * 899)}`;
+
+      const record: QuotationRecord = {
+        id,
+        docNo,
+        docType: payload.docType,
+        businessUnitId: payload.businessUnitId || 'wholesale',
+        partyId: party.id,
+        partyName: party.shopName,
+        issueDate: payload.issueDate || getTodayIso(),
+        validUntil: payload.validUntil || addDaysIso(payload.issueDate || getTodayIso(), 15),
+        lineItems: enrichedLines,
+        subtotal: totals.subtotal,
+        vatEnabled: payload.vatEnabled,
+        vatAmount: totals.vatAmount,
+        totalAmount: totals.totalAmount,
+        status: 'sent',
+        convertedRefNo: '',
+        notes: payload.notes?.trim().slice(0, 240) || '',
+      };
+
+      if (mode === 'demo') {
+        setQuotations((prev) => [record, ...prev]);
+        await appendAuditLog(
+          'Quotations & POs',
+          'create',
+          `Created ${payload.docType === 'quotation' ? 'Quotation' : 'Purchase Order'} ${docNo} for ${party.shopName} (Rs. ${totals.totalAmount.toLocaleString('en-IN')})`,
+          docNo
+        );
+        showToast(`${docNo} created for ${party.shopName}.`);
+        return record;
+      }
+
+      try {
+        const { id: _id, ...data } = record;
+        const nowTs = serverTimestamp();
+        await setDoc(doc(db, 'quotations', id), stripUndefined({ ...data, createdAt: nowTs, updatedAt: nowTs }));
+        await appendAuditLog('Quotations & POs', 'create', `Created ${docNo} for ${party.shopName}`, docNo);
+        showToast(`${docNo} saved to Cloud.`);
+        return record;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `quotations/${id}`);
+      }
+    },
+    [appendAuditLog, assertDateNotLocked, mandiRates, mode, sellers, settings.defaultVatRate, showToast]
+  );
+
+  const updateQuotationStatus = useCallback(
+    async (quoteId: string, status: QuotationRecord['status']) => {
+      const target = quotations.find((q) => q.id === quoteId);
+      if (!target) return;
+      if (mode === 'demo') {
+        setQuotations((prev) => prev.map((q) => (q.id === quoteId ? { ...q, status } : q)));
+        await appendAuditLog('Quotations & POs', 'update', `Updated ${target.docNo} status to ${status}`, target.docNo);
+        showToast(`${target.docNo} marked as ${status}.`);
+        return;
+      }
+      try {
+        const { id: _id, createdAt: _c, updatedAt: _u, ...rest } = target;
+        await updateDoc(doc(db, 'quotations', quoteId), stripUndefined({ ...rest, status, updatedAt: serverTimestamp() }));
+        await appendAuditLog('Quotations & POs', 'update', `Updated ${target.docNo} status to ${status}`, target.docNo);
+        showToast(`${target.docNo} marked as ${status}.`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `quotations/${quoteId}`);
+      }
+    },
+    [appendAuditLog, mode, quotations, showToast]
+  );
+
+  const convertQuotationToSalesBill = useCallback(
+    async (quoteId: string, nagadPaid: number): Promise<Order> => {
+      const qtn = quotations.find((q) => q.id === quoteId);
+      if (!qtn) throw new Error('Quotation not found.');
+      if (qtn.status === 'converted') throw new Error('Quotation is already converted to a Sales Bill.');
+
+      const bill = await createBulkBill({
+        businessUnitId: qtn.businessUnitId,
+        sellerId: qtn.partyId,
+        lineItems: qtn.lineItems.map((l) => ({
+          gradeId: l.gradeId,
+          gradeName: l.gradeName,
+          piecesPerUnit: l.piecesPerUnit,
+          qty: l.qty,
+          unitRate: l.unitRate,
+          discount: l.discount,
+        })),
+        vatEnabled: qtn.vatEnabled,
+        vatRate: settings.defaultVatRate ?? 13,
+        nagadPaid,
+        deliveryMode: 'godown_pickup',
+        note: `Converted from ${qtn.docNo}${qtn.notes ? ` · ${qtn.notes}` : ''}`.slice(0, 240),
+      });
+
+      if (mode === 'demo') {
+        setQuotations((prev) =>
+          prev.map((q) =>
+            q.id === quoteId ? { ...q, status: 'converted', convertedRefNo: bill.invoiceNo } : q
+          )
+        );
+      } else {
+        const { id: _id, createdAt: _c, updatedAt: _u, ...rest } = qtn;
+        await updateDoc(
+          doc(db, 'quotations', quoteId),
+          stripUndefined({
+            ...rest,
+            status: 'converted',
+            convertedRefNo: bill.invoiceNo,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+      await appendAuditLog(
+        'Quotations & POs',
+        'convert',
+        `Converted ${qtn.docNo} into Sales Bill ${bill.invoiceNo}`,
+        bill.invoiceNo
+      );
+      return bill;
+    },
+    [appendAuditLog, createBulkBill, mode, quotations, settings.defaultVatRate]
+  );
+
+  const addCheque = useCallback(
+    async (payload: NewChequePayload): Promise<ChequeRecord> => {
+      assertDateNotLocked(payload.chequeDate);
+      const party = sellers.find((s) => s.id === payload.partyId);
+      if (!party) throw new Error('Select a valid party.');
+      if (!payload.chequeNo.trim() || !payload.bankName.trim() || payload.amount <= 0) {
+        throw new Error('Cheque number, bank name, and positive amount are required.');
+      }
+
+      const id = generateDocId('chq');
+      const record: ChequeRecord = {
+        id,
+        chequeNo: payload.chequeNo.trim().slice(0, 40),
+        direction: payload.direction,
+        businessUnitId: payload.businessUnitId || 'wholesale',
+        partyId: party.id,
+        partyName: party.shopName,
+        bankName: payload.bankName.trim().slice(0, 100),
+        chequeDate: payload.chequeDate,
+        amount: roundNpr(payload.amount),
+        status: 'pending',
+        referenceNo: payload.referenceNo?.trim().slice(0, 48) || '',
+        voucherId: '',
+        notes: payload.notes?.trim().slice(0, 240) || '',
+      };
+
+      if (mode === 'demo') {
+        setCheques((prev) => [record, ...prev]);
+        await appendAuditLog(
+          'Cheques & PDC',
+          'create',
+          `Recorded ${record.direction} cheque ${record.chequeNo} (${record.bankName}) Rs. ${record.amount.toLocaleString('en-IN')}`,
+          record.chequeNo
+        );
+        showToast(`Cheque ${record.chequeNo} added to PDC Register.`);
+        return record;
+      }
+
+      try {
+        const { id: _id, ...data } = record;
+        const nowTs = serverTimestamp();
+        await setDoc(doc(db, 'cheques', id), stripUndefined({ ...data, createdAt: nowTs, updatedAt: nowTs }));
+        await appendAuditLog('Cheques & PDC', 'create', `Recorded cheque ${record.chequeNo} (${record.bankName})`, record.chequeNo);
+        showToast(`Cheque ${record.chequeNo} saved to Cloud.`);
+        return record;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `cheques/${id}`);
+      }
+    },
+    [appendAuditLog, assertDateNotLocked, mode, sellers, showToast]
+  );
+
+  const updateChequeStatus = useCallback(
+    async (chequeId: string, status: ChequeRecord['status']) => {
+      const target = cheques.find((c) => c.id === chequeId);
+      if (!target) return;
+
+      let autoVoucher: Voucher | null = null;
+      if (status === 'cleared' && target.status !== 'cleared') {
+        const bankGl = glAccounts.find((g) => g.code === '1010') || glAccounts.find((g) => g.code === '1001');
+        const partyGl =
+          target.direction === 'received'
+            ? glAccounts.find((g) => g.code === '1100')
+            : glAccounts.find((g) => g.code === '2001');
+        if (bankGl && partyGl) {
+          const lines: VoucherLine[] =
+            target.direction === 'received'
+              ? [
+                  {
+                    glAccountId: bankGl.id,
+                    glAccountCode: bankGl.code,
+                    glAccountName: bankGl.name,
+                    debit: target.amount,
+                    credit: 0,
+                    lineMemo: `Cheque ${target.chequeNo} cleared (${target.bankName})`,
+                  },
+                  {
+                    glAccountId: partyGl.id,
+                    glAccountCode: partyGl.code,
+                    glAccountName: partyGl.name,
+                    debit: 0,
+                    credit: target.amount,
+                    lineMemo: `Received from ${target.partyName}`,
+                  },
+                ]
+              : [
+                  {
+                    glAccountId: partyGl.id,
+                    glAccountCode: partyGl.code,
+                    glAccountName: partyGl.name,
+                    debit: target.amount,
+                    credit: 0,
+                    lineMemo: `Cheque ${target.chequeNo} paid to ${target.partyName}`,
+                  },
+                  {
+                    glAccountId: bankGl.id,
+                    glAccountCode: bankGl.code,
+                    glAccountName: bankGl.name,
+                    debit: 0,
+                    credit: target.amount,
+                    lineMemo: `Cleared via ${target.bankName}`,
+                  },
+                ];
+
+          autoVoucher = materializeAutoVoucher({
+            voucherType: target.direction === 'received' ? 'receipt' : 'payment',
+            voucherDate: getTodayIso(),
+            businessUnitId: target.businessUnitId,
+            sourceType: target.direction === 'received' ? 'receipt' : 'supplier_payment',
+            sourceId: target.id,
+            narration: `Cheque ${target.chequeNo} (${target.bankName}) cleared — ${target.partyName}`,
+            referenceNo: target.chequeNo,
+            totalDebit: target.amount,
+            totalCredit: target.amount,
+            lines,
+          });
+        }
+      }
+
+      if (mode === 'demo') {
+        setCheques((prev) =>
+          prev.map((c) =>
+            c.id === chequeId
+              ? { ...c, status, voucherId: autoVoucher?.id || c.voucherId || '' }
+              : c
+          )
+        );
+        if (autoVoucher) {
+          setVouchers((prev) => [autoVoucher!, ...prev]);
+        }
+        await appendAuditLog(
+          'Cheques & PDC',
+          'update',
+          `Cheque ${target.chequeNo} marked ${status}${autoVoucher ? ` · Auto-posted ${autoVoucher.voucherNo}` : ''}`,
+          target.chequeNo
+        );
+        showToast(
+          autoVoucher
+            ? `Cheque ${target.chequeNo} cleared & Bank Voucher ${autoVoucher.voucherNo} auto-posted.`
+            : `Cheque ${target.chequeNo} updated to ${status}.`
+        );
+        return;
+      }
+
+      try {
+        const batch = writeBatch(db);
+        const nowTs = serverTimestamp();
+        const { id: _id, createdAt: _c, updatedAt: _u, ...rest } = target;
+        batch.update(
+          doc(db, 'cheques', chequeId),
+          stripUndefined({
+            ...rest,
+            status,
+            voucherId: autoVoucher?.id || target.voucherId || '',
+            updatedAt: nowTs,
+          })
+        );
+        if (autoVoucher) {
+          const { id: vId, ...vData } = autoVoucher;
+          batch.set(doc(db, 'vouchers', vId), stripUndefined({ ...vData, createdAt: nowTs, updatedAt: nowTs }));
+        }
+        await batch.commit();
+        await appendAuditLog('Cheques & PDC', 'update', `Cheque ${target.chequeNo} marked ${status}`, target.chequeNo);
+        showToast(
+          autoVoucher
+            ? `Cheque ${target.chequeNo} cleared & GL Voucher auto-posted.`
+            : `Cheque ${target.chequeNo} updated to ${status}.`
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `cheques/${chequeId}`);
+      }
+    },
+    [appendAuditLog, cheques, glAccounts, mode, showToast]
+  );
+
+  const addWarehouse = useCallback(
+    async (payload: NewWarehousePayload): Promise<WarehouseLocation> => {
+      const code = payload.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '-').slice(0, 32);
+      if (code.length < 2 || !payload.name.trim()) {
+        throw new Error('Godown code and name are required.');
+      }
+      const id = generateDocId('wh');
+      const record: WarehouseLocation = {
+        id,
+        code,
+        name: payload.name.trim().slice(0, 120),
+        businessUnitId: payload.businessUnitId || 'wholesale',
+        address: payload.address.trim().slice(0, 200) || 'Kathmandu, Nepal',
+        managerName: payload.managerName.trim().slice(0, 100) || 'Admin',
+        phone: payload.phone.trim().slice(0, 24) || '9800000000',
+        capacityUnits: Math.max(1, Math.round(payload.capacityUnits || 1000)),
+        status: 'active',
+      };
+
+      if (mode === 'demo') {
+        setWarehouses((prev) => [...prev, record]);
+        await appendAuditLog('Godowns & Transfers', 'create', `Added godown/store ${record.code} — ${record.name}`, record.code);
+        showToast(`Warehouse ${record.name} added.`);
+        return record;
+      }
+
+      try {
+        const { id: _id, ...data } = record;
+        const nowTs = serverTimestamp();
+        await setDoc(doc(db, 'warehouses', id), stripUndefined({ ...data, createdAt: nowTs, updatedAt: nowTs }));
+        await appendAuditLog('Godowns & Transfers', 'create', `Added godown ${record.code} — ${record.name}`, record.code);
+        showToast(`Warehouse ${record.name} saved to Cloud.`);
+        return record;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `warehouses/${id}`);
+      }
+    },
+    [appendAuditLog, mode, showToast]
+  );
+
+  const toggleWarehouseStatus = useCallback(
+    async (warehouseId: string) => {
+      const target = warehouses.find((w) => w.id === warehouseId);
+      if (!target) return;
+      const nextStatus: WarehouseLocation['status'] = target.status === 'active' ? 'inactive' : 'active';
+      if (mode === 'demo') {
+        setWarehouses((prev) => prev.map((w) => (w.id === warehouseId ? { ...w, status: nextStatus } : w)));
+        showToast(`${target.name} marked ${nextStatus}.`);
+        return;
+      }
+      try {
+        const { id: _id, createdAt: _c, updatedAt: _u, ...rest } = target;
+        await updateDoc(doc(db, 'warehouses', warehouseId), stripUndefined({ ...rest, status: nextStatus, updatedAt: serverTimestamp() }));
+        showToast(`${target.name} marked ${nextStatus}.`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `warehouses/${warehouseId}`);
+      }
+    },
+    [mode, showToast, warehouses]
+  );
+
+  const createStockTransfer = useCallback(
+    async (payload: NewStockTransferPayload): Promise<StockTransfer> => {
+      assertDateNotLocked(payload.transferDate);
+      const fromWh = warehouses.find((w) => w.id === payload.fromWarehouseId);
+      const toWh = warehouses.find((w) => w.id === payload.toWarehouseId);
+      const item = mandiRates.find((r) => r.gradeId === payload.gradeId);
+      if (!fromWh || !toWh) throw new Error('Select valid source and destination godowns.');
+      if (fromWh.id === toWh.id) throw new Error('Source and destination godowns must be different.');
+      if (!item) throw new Error('Select a valid catalog item.');
+      if (payload.quantity <= 0) throw new Error('Transfer quantity must be greater than zero.');
+
+      const id = generateDocId('trf');
+      const transferNo = `TRF-2026-${Math.floor(100 + Math.random() * 899)}`;
+      const record: StockTransfer = {
+        id,
+        transferNo,
+        transferDate: payload.transferDate || getTodayIso(),
+        fromWarehouseId: fromWh.id,
+        fromWarehouseName: fromWh.name,
+        toWarehouseId: toWh.id,
+        toWarehouseName: toWh.name,
+        gradeId: item.gradeId,
+        gradeName: item.gradeName,
+        quantity: Math.round(payload.quantity),
+        driverInfo: payload.driverInfo?.trim().slice(0, 120) || '',
+        status: 'in_transit',
+        notes: payload.notes?.trim().slice(0, 240) || '',
+      };
+
+      if (mode === 'demo') {
+        setStockTransfers((prev) => [record, ...prev]);
+        await appendAuditLog(
+          'Godowns & Transfers',
+          'create',
+          `Transfer ${transferNo}: ${record.quantity} ${item.gradeName} (${fromWh.name} → ${toWh.name})`,
+          transferNo
+        );
+        showToast(`Transfer Slip ${transferNo} created.`);
+        return record;
+      }
+
+      try {
+        const { id: _id, ...data } = record;
+        const nowTs = serverTimestamp();
+        await setDoc(doc(db, 'stockTransfers', id), stripUndefined({ ...data, createdAt: nowTs, updatedAt: nowTs }));
+        await appendAuditLog('Godowns & Transfers', 'create', `Created transfer ${transferNo}`, transferNo);
+        showToast(`Transfer Slip ${transferNo} saved to Cloud.`);
+        return record;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `stockTransfers/${id}`);
+      }
+    },
+    [appendAuditLog, assertDateNotLocked, mandiRates, mode, showToast, warehouses]
+  );
+
+  const updateStockTransferStatus = useCallback(
+    async (transferId: string, status: StockTransfer['status']) => {
+      const target = stockTransfers.find((t) => t.id === transferId);
+      if (!target) return;
+      if (mode === 'demo') {
+        setStockTransfers((prev) => prev.map((t) => (t.id === transferId ? { ...t, status } : t)));
+        await appendAuditLog('Godowns & Transfers', 'update', `Transfer ${target.transferNo} marked ${status}`, target.transferNo);
+        showToast(`Transfer ${target.transferNo} marked ${status}.`);
+        return;
+      }
+      try {
+        const { id: _id, createdAt: _c, updatedAt: _u, ...rest } = target;
+        await updateDoc(doc(db, 'stockTransfers', transferId), stripUndefined({ ...rest, status, updatedAt: serverTimestamp() }));
+        await appendAuditLog('Godowns & Transfers', 'update', `Transfer ${target.transferNo} marked ${status}`, target.transferNo);
+        showToast(`Transfer ${target.transferNo} marked ${status}.`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `stockTransfers/${transferId}`);
+      }
+    },
+    [appendAuditLog, mode, showToast, stockTransfers]
+  );
+
+  const addFixedAsset = useCallback(
+    async (payload: NewFixedAssetPayload): Promise<FixedAsset> => {
+      assertDateNotLocked(payload.purchaseDate);
+      const assetCode = payload.assetCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '-').slice(0, 32);
+      if (assetCode.length < 2 || !payload.name.trim() || payload.purchaseCost <= 0) {
+        throw new Error('Asset code, name, and positive purchase cost are required.');
+      }
+      const id = generateDocId('ast');
+      const record: FixedAsset = {
+        id,
+        assetCode,
+        name: payload.name.trim().slice(0, 120),
+        category: payload.category.trim().slice(0, 80) || 'Equipment',
+        businessUnitId: payload.businessUnitId || 'wholesale',
+        purchaseDate: payload.purchaseDate,
+        purchaseCost: roundNpr(payload.purchaseCost),
+        depreciationRatePct: Math.max(0, Math.min(100, Number(payload.depreciationRatePct) || 0)),
+        salvageValue: Math.max(0, Math.min(roundNpr(payload.purchaseCost), roundNpr(payload.salvageValue || 0))),
+        location: payload.location?.trim().slice(0, 120) || '',
+        status: 'active',
+        notes: payload.notes?.trim().slice(0, 240) || '',
+      };
+
+      if (mode === 'demo') {
+        setFixedAssets((prev) => [...prev, record]);
+        await appendAuditLog('Fixed Assets', 'create', `Registered asset ${record.assetCode} — ${record.name} (Rs. ${record.purchaseCost.toLocaleString('en-IN')})`, record.assetCode);
+        showToast(`Fixed Asset ${record.name} registered.`);
+        return record;
+      }
+
+      try {
+        const { id: _id, ...data } = record;
+        const nowTs = serverTimestamp();
+        await setDoc(doc(db, 'fixedAssets', id), stripUndefined({ ...data, createdAt: nowTs, updatedAt: nowTs }));
+        await appendAuditLog('Fixed Assets', 'create', `Registered asset ${record.assetCode} — ${record.name}`, record.assetCode);
+        showToast(`Fixed Asset ${record.name} saved to Cloud.`);
+        return record;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `fixedAssets/${id}`);
+      }
+    },
+    [appendAuditLog, assertDateNotLocked, mode, showToast]
+  );
+
+  const toggleFixedAssetStatus = useCallback(
+    async (assetId: string) => {
+      const target = fixedAssets.find((a) => a.id === assetId);
+      if (!target) return;
+      const nextStatus: FixedAsset['status'] = target.status === 'active' ? 'disposed' : 'active';
+      if (mode === 'demo') {
+        setFixedAssets((prev) => prev.map((a) => (a.id === assetId ? { ...a, status: nextStatus } : a)));
+        await appendAuditLog('Fixed Assets', 'update', `Asset ${target.assetCode} marked ${nextStatus}`, target.assetCode);
+        showToast(`Asset ${target.name} marked ${nextStatus}.`);
+        return;
+      }
+      try {
+        const { id: _id, createdAt: _c, updatedAt: _u, ...rest } = target;
+        await updateDoc(doc(db, 'fixedAssets', assetId), stripUndefined({ ...rest, status: nextStatus, updatedAt: serverTimestamp() }));
+        await appendAuditLog('Fixed Assets', 'update', `Asset ${target.assetCode} marked ${nextStatus}`, target.assetCode);
+        showToast(`Asset ${target.name} marked ${nextStatus}.`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `fixedAssets/${assetId}`);
+      }
+    },
+    [appendAuditLog, fixedAssets, mode, showToast]
+  );
+
+  const approveUserAccount = useCallback(
+    async (targetUid: string, assignedRole: UserRole, sellerId?: string) => {
+      if (role !== 'admin') {
+        throw new Error('Only Admin can approve user accounts.');
+      }
+      const target = userProfiles.find((u) => u.uid === targetUid);
+      if (!target) {
+        throw new Error('User account not found.');
+      }
+      const approver = extractDisplayUsername(firebaseUser?.email) || 'admin';
+      const approvedAt = new Date().toISOString();
+      const linkedSeller = assignedRole === 'seller' ? (sellerId || '').trim() : '';
+
+      if (mode === 'demo') {
+        setUserProfiles((prev) =>
+          prev.map((u) =>
+            u.uid === targetUid
+              ? {
+                  ...u,
+                  role: assignedRole,
+                  approvalStatus: 'approved',
+                  sellerId: linkedSeller,
+                  approvedBy: approver,
+                  approvedAt,
+                }
+              : u
+          )
+        );
+        await appendAuditLog(
+          'Users & Approvals',
+          'update',
+          `Approved user ${target.username || target.email} as ${assignedRole.toUpperCase()}`,
+          target.username || target.uid
+        );
+        showToast(`${target.displayName} approved as ${assignedRole === 'admin' ? 'Admin' : 'Buyer Portal user'}.`);
+        return;
+      }
+
+      try {
+        const batch = writeBatch(db);
+        const nowTs = serverTimestamp();
+        const { createdAt: _c, updatedAt: _u, ...rest } = target;
+        batch.update(
+          doc(db, 'users', targetUid),
+          stripUndefined({
+            ...rest,
+            role: assignedRole,
+            approvalStatus: 'approved',
+            sellerId: linkedSeller,
+            approvedBy: (firebaseUser?.email || 'admin').slice(0, 200),
+            approvedAt,
+            updatedAt: nowTs,
+          })
+        );
+
+        const adminDocRef = doc(db, 'admins', targetUid);
+        const adminSnap = await getDoc(adminDocRef);
+        if (assignedRole === 'admin' && !adminSnap.exists()) {
+          batch.set(adminDocRef, {
+            uid: targetUid,
+            email: target.email,
+            createdAt: nowTs,
+          });
+        } else if (assignedRole !== 'admin' && adminSnap.exists() && !isBootstrappedAdminEmail(target.email, true)) {
+          batch.delete(adminDocRef);
+        }
+
+        if (linkedSeller) {
+          batch.update(doc(db, 'sellers', linkedSeller), {
+            linkedUid: targetUid,
+            updatedAt: nowTs,
+          });
+        }
+
+        await batch.commit();
+        await appendAuditLog(
+          'Users & Approvals',
+          'update',
+          `Approved ${target.username || target.email} as ${assignedRole.toUpperCase()}`,
+          target.username || targetUid
+        );
+        showToast(`${target.displayName} approved and access granted.`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`);
+      }
+    },
+    [appendAuditLog, firebaseUser?.email, mode, role, showToast, userProfiles]
+  );
+
+  const rejectUserAccount = useCallback(
+    async (targetUid: string) => {
+      if (role !== 'admin') {
+        throw new Error('Only Admin can reject or revoke user accounts.');
+      }
+      const target = userProfiles.find((u) => u.uid === targetUid);
+      if (!target) return;
+      if (isBootstrappedAdminEmail(target.email, true) || target.uid === firebaseUser?.uid) {
+        throw new Error('Primary Admin account cannot be revoked.');
+      }
+
+      if (mode === 'demo') {
+        setUserProfiles((prev) =>
+          prev.map((u) =>
+            u.uid === targetUid
+              ? { ...u, role: 'seller', approvalStatus: 'rejected', sellerId: '' }
+              : u
+          )
+        );
+        await appendAuditLog(
+          'Users & Approvals',
+          'update',
+          `Revoked / rejected access for ${target.username || target.email}`,
+          target.username || target.uid
+        );
+        showToast(`Access rejected / revoked for ${target.displayName}.`, 'warning');
+        return;
+      }
+
+      try {
+        const batch = writeBatch(db);
+        const nowTs = serverTimestamp();
+        const { createdAt: _c, updatedAt: _u, ...rest } = target;
+        batch.update(
+          doc(db, 'users', targetUid),
+          stripUndefined({
+            ...rest,
+            role: 'seller',
+            approvalStatus: 'rejected',
+            sellerId: '',
+            updatedAt: nowTs,
+          })
+        );
+        const adminDocRef = doc(db, 'admins', targetUid);
+        const adminSnap = await getDoc(adminDocRef);
+        if (adminSnap.exists()) {
+          batch.delete(adminDocRef);
+        }
+        await batch.commit();
+        await appendAuditLog(
+          'Users & Approvals',
+          'update',
+          `Revoked / rejected access for ${target.username || target.email}`,
+          target.username || targetUid
+        );
+        showToast(`Access declined for ${target.displayName}.`, 'warning');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`);
+      }
+    },
+    [appendAuditLog, firebaseUser?.uid, mode, role, showToast, userProfiles]
+  );
+
+  const createDemoPendingUser = useCallback(
+    async (payload: { displayName: string; username: string; phone?: string; requestedNote?: string }) => {
+      const normalized = normalizeLoginIdentifier(payload.username);
+      if (!normalized.ok) {
+        throw new Error(normalized.error || 'Invalid username.');
+      }
+      if (!payload.displayName.trim()) {
+        throw new Error('Full name is required.');
+      }
+      if (userProfiles.some((u) => u.email.toLowerCase() === normalized.email)) {
+        throw new Error('This username already exists in the list.');
+      }
+      const newProfile: UserProfile = {
+        uid: generateDocId('usr'),
+        username: normalized.username,
+        displayName: payload.displayName.trim().slice(0, 120),
+        email: normalized.email,
+        phone: (payload.phone || '').trim().slice(0, 24),
+        role: 'seller',
+        approvalStatus: 'pending',
+        requestedNote: (payload.requestedNote || '').trim().slice(0, 240),
+        approvedBy: '',
+        approvedAt: '',
+        sellerId: '',
+      };
+      setUserProfiles((prev) => [newProfile, ...prev]);
+      await appendAuditLog(
+        'Users & Approvals',
+        'create',
+        `New signup request from ${newProfile.displayName} (@${newProfile.username}) awaiting Admin approval`,
+        newProfile.username
+      );
+      showToast(`Pending signup request added for ${newProfile.displayName}.`, 'info');
+    },
+    [appendAuditLog, showToast, userProfiles]
+  );
+
   const value: MandiStoreContextValue = {
     mode,
     authReady,
     loadingData,
     firebaseUser,
     role,
+    approvalStatus,
+    currentUserProfile,
+    userProfiles,
     portalView,
     setPortalView,
     activeSellerId,
@@ -2650,6 +4241,12 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setActiveBusinessUnit,
     businessUnits,
     signInWithGoogle,
+    signInWithPassword,
+    registerNewUser,
+    approveUserAccount,
+    rejectUserAccount,
+    refreshApprovalStatus,
+    createDemoPendingUser,
     startDemoMode,
     logout,
     resetDemoData,
@@ -2673,6 +4270,14 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     returnNotes,
     staffMembers,
     payrollEntries,
+    auditLogs,
+    fiscalYears,
+    backupSnapshots,
+    quotations,
+    cheques,
+    warehouses,
+    stockTransfers,
+    fixedAssets,
     logShipment,
     recordSupplierPayment,
     addSupplier,
@@ -2698,6 +4303,21 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     addStaffMember,
     toggleStaffStatus,
     recordPayrollPayment,
+    createFiscalYear,
+    toggleFiscalYearLock,
+    exportFullDatabaseBackup,
+    restoreDatabaseBackup,
+    createQuotation,
+    updateQuotationStatus,
+    convertQuotationToSalesBill,
+    addCheque,
+    updateChequeStatus,
+    addWarehouse,
+    toggleWarehouseStatus,
+    createStockTransfer,
+    updateStockTransferStatus,
+    addFixedAsset,
+    toggleFixedAssetStatus,
   };
 
   return <MandiStoreContext.Provider value={value}>{children}</MandiStoreContext.Provider>;

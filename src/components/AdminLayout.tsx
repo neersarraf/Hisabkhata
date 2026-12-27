@@ -3,8 +3,11 @@ import {
   BarChart3,
   BookOpen,
   Building2,
+  CreditCard,
+  FileCheck2,
   FileSpreadsheet,
   FolderTree,
+  HardDrive,
   Landmark,
   LayoutDashboard,
   LogOut,
@@ -13,11 +16,14 @@ import {
   Receipt,
   RotateCcw,
   Settings,
+  ShieldCheck,
   Smartphone,
   Truck,
   UserCheck,
+  UserCog,
   Users,
   Wallet,
+  Warehouse,
   X,
 } from 'lucide-react';
 import type { AdminTab } from '../types';
@@ -49,9 +55,11 @@ const NAV_GROUPS: NavGroup[] = [
     heading: 'Daily Operations',
     items: [
       { id: 'overview', label: 'Business Overview', shortLabel: 'Overview', icon: LayoutDashboard },
+      { id: 'quotations', label: 'Quotations & POs', shortLabel: 'Quotes', icon: FileCheck2 },
       { id: 'billing', label: 'Sales & VAT Billing', shortLabel: 'Billing', icon: Receipt },
       { id: 'procurement', label: 'Purchase & Inward', shortLabel: 'Purchase', icon: Truck },
       { id: 'godown', label: 'Catalog & Stock', shortLabel: 'Stock', icon: Package },
+      { id: 'warehouses', label: 'Godowns & Transfers', shortLabel: 'Godowns', icon: Warehouse },
       { id: 'expenses', label: 'Expenses & Rojmel', shortLabel: 'Rojmel', icon: Wallet },
       { id: 'returns', label: 'Returns & Notes', shortLabel: 'Returns', icon: RotateCcw },
       { id: 'khata', label: 'Khata Ledger', shortLabel: 'Khata', icon: BookOpen },
@@ -63,6 +71,8 @@ const NAV_GROUPS: NavGroup[] = [
       { id: 'gl', label: 'Chart of Accounts (GL)', shortLabel: 'GL', icon: Landmark },
       { id: 'subledgers', label: 'Subledgers', shortLabel: 'Subledger', icon: FolderTree },
       { id: 'vouchers', label: 'Vouchers & Day Book', shortLabel: 'Vouchers', icon: FileSpreadsheet },
+      { id: 'cheques', label: 'Cheques & PDC', shortLabel: 'Cheques', icon: CreditCard },
+      { id: 'assets', label: 'Fixed Assets', shortLabel: 'Assets', icon: HardDrive },
       { id: 'reports', label: 'Financial & Tax Reports', shortLabel: 'Reports', icon: BarChart3 },
     ],
   },
@@ -71,6 +81,8 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: 'payroll', label: 'Staff & Payroll', shortLabel: 'Payroll', icon: UserCheck },
       { id: 'sellers', label: 'Parties & Customers', shortLabel: 'Parties', icon: Users },
+      { id: 'users', label: 'Users & Approvals', shortLabel: 'Users', icon: UserCog },
+      { id: 'governance', label: 'Audit, Backup & Lock', shortLabel: 'Safety', icon: ShieldCheck },
       { id: 'settings', label: 'Domain & APK Setup', shortLabel: 'Setup', icon: Settings },
     ],
   },
@@ -97,9 +109,11 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     settings,
     mode,
     firebaseUser,
+    currentUserProfile,
     setPortalView,
     logout,
     orders,
+    userProfiles,
     activeBusinessUnit,
     setActiveBusinessUnit,
     businessUnits,
@@ -107,6 +121,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const pendingOrdersCount = orders.filter((o) => o.orderStatus === 'pending_approval').length;
+  const pendingUsersCount = userProfiles.filter((u) => u.approvalStatus === 'pending').length;
   const activeItem = ALL_NAV_ITEMS.find((item) => item.id === activeTab) || ALL_NAV_ITEMS[0];
 
   return (
@@ -152,6 +167,11 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                           {pendingOrdersCount}
                         </span>
                       )}
+                      {item.id === 'users' && pendingUsersCount > 0 && (
+                        <span className="ml-2 font-mono text-xs font-semibold tabular-nums text-amber-300">
+                          {pendingUsersCount}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -174,7 +194,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
           <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs text-emerald-200/70">
             <span className="truncate pr-2">
-              {mode === 'cloud' ? firebaseUser?.email || 'Cloud Admin' : 'Local Workspace'}
+              {mode === 'cloud'
+                ? currentUserProfile?.username || firebaseUser?.email || 'Cloud Admin'
+                : 'Local Workspace'}
             </span>
             <button
               type="button"

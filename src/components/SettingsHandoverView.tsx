@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Bell,
   Check,
   Copy,
+  Download,
   ExternalLink,
   GitBranch,
   Globe,
@@ -16,7 +17,11 @@ import {
 import { useMandiStore } from '../context/MandiStoreContext';
 import { FIREBASE_PROJECT_ID } from '../firebase';
 import type { AppUpdateState } from '../hooks/useAppUpdater';
-import { normalizeGithubRepo } from '../utils/updateLogic';
+import {
+  buildApkDownloadLinks,
+  normalizeGithubRepo,
+  parseGithubLatestRelease,
+} from '../utils/updateLogic';
 
 interface SettingsHandoverViewProps {
   updater?: AppUpdateState;
@@ -40,13 +45,91 @@ export const SettingsHandoverView: React.FC<SettingsHandoverViewProps> = ({ upda
   const [checkStatusText, setCheckStatusText] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [clearingDb, setClearingDb] = useState(false);
+  const [liveApk, setLiveApk] = useState<{
+    checked: boolean;
+    version?: string;
+    apkUrl?: string;
+    sizeMb?: string;
+    releasePageUrl?: string;
+  }>({ checked: false });
 
   const cleanDomain = (customDomain || 'neersarraf.github.io/Hisabkhata')
     .replace(/^https?:\/\//, '')
     .replace(/\/$/, '');
   const cleanHost = cleanDomain.split('/')[0];
   const cleanRepo = normalizeGithubRepo(githubRepo);
+  const apkLinks = buildApkDownloadLinks(cleanRepo, cleanDomain);
   const currentOrigin = typeof window !== 'undefined' ? window.location.origin : SHARED_APP_URL;
+
+  useEffect(() => {
+    let cancelled = false;
+    const fetchApkRelease = async () => {
+      // 1. Probe public GitHub Pages apk-meta.json (works with ZERO GitHub login & even on private repos)
+      try {
+        const metaRes = await fetch(`${apkLinks.apkMetaUrl}?t=${Date.now()}`, {
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+        });
+        if (metaRes.ok) {
+          const meta = (await metaRes.json()) as {
+            version?: string;
+            sizeBytes?: number;
+            downloadUrl?: string;
+          };
+          if (!cancelled && meta?.downloadUrl) {
+            setLiveApk({
+              checked: true,
+              version: meta.version,
+              apkUrl: meta.downloadUrl,
+              sizeMb:
+                typeof meta.sizeBytes === 'number' && meta.sizeBytes > 0
+                  ? `${(meta.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                  : undefined,
+            });
+            return;
+          }
+        }
+      } catch {
+        // Fallback to GitHub Releases API below
+      }
+
+      // 2. Fallback: GitHub Releases API (for public repositories)
+      try {
+        const res = await fetch(`https://api.github.com/repos/${apkLinks.repo}/releases/latest`, {
+          cache: 'no-store',
+          headers: { Accept: 'application/vnd.github+json' },
+        });
+        if (!res.ok) {
+          if (!cancelled) setLiveApk({ checked: true });
+          return;
+        }
+        const parsed = parseGithubLatestRelease(await res.json());
+        if (!cancelled) {
+          setLiveApk({
+            checked: true,
+            version: parsed?.version,
+            apkUrl: parsed?.apkUrl,
+            sizeMb: parsed?.apkSizeBytes
+              ? `${(parsed.apkSizeBytes / (1024 * 1024)).toFixed(1)} MB`
+              : undefined,
+            releasePageUrl: parsed?.releasePageUrl,
+          });
+        }
+      } catch {
+        if (!cancelled) setLiveApk({ checked: true });
+      }
+    };
+    void fetchApkRelease();
+    return () => {
+      cancelled = true;
+    };
+  }, [apkLinks.apkMetaUrl, apkLinks.repo]);
+
+  const activeApkDownloadUrl = liveApk.apkUrl || apkLinks.directApkUrl;
+  const activeReleasesUrl = liveApk.releasePageUrl || updater?.releasePageUrl || apkLinks.releasesPageUrl;
+  const whatsappApkShareUrl = `https://wa.me/?text=${encodeURIComponent(
+    `${settings.firmName} — VyaparKhata Android APK Direct Download (No Login Needed):\n${activeApkDownloadUrl}\n\n(Or open Web/PWA app: ${GITHUB_PAGES_URL})`
+  )}`;
 
   const bubblewrapCmd = `npx @bubblewrap/cli init --manifest https://${cleanDomain}/manifest.webmanifest && npx @bubblewrap/cli build`;
 
@@ -94,7 +177,11 @@ export const SettingsHandoverView: React.FC<SettingsHandoverViewProps> = ({ upda
     setCheckStatusText(null);
     const result = await updater.checkNow();
     if (result === 'update_available') {
-      setCheckStatusText(`Update v${updater.latestVersion} found — tap Update Now in the alert bar.`);
+      setCheckStatusText(
+        updater.isInstalledApp
+          ? `Update v${updater.latestVersion} found — tap Update Now in the alert bar.`
+          : `New version v${updater.latestVersion} is live. Installed app users will receive the update notification automatically.`
+      );
       showToast('New app update detected!', 'success');
     } else if (result === 'up_to_date') {
       setCheckStatusText(`Running the latest build (v${updater.currentVersion}).`);
@@ -111,6 +198,106 @@ export const SettingsHandoverView: React.FC<SettingsHandoverViewProps> = ({ upda
 
   return (
     <div className="space-y-6">
+      {/* Section -1: Direct Android APK Download */}
+      <section className="rounded-xl border border-emerald-200 bg-white">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-100 bg-emerald-50/60 px-6 py-4 rounded-t-xl">
+          <div>
+            <div className="flex items-center gap-2">
+              <Smartphone className="h-4 w-4 text-[#15803D]" />
+              <h2 className="font-display text-base font-bold text-slate-900">
+                Android APK Download (VyaparKhata Mobile App)
+              </h2>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-600">
+              Direct 1-tap <code className="font-mono text-slate-800">.apk</code> hosted publicly on GitHub Pages — downloads immediately on any phone <strong>without GitHub login</strong>
+            </p>
+          </div>
+          <span className="rounded-md border border-emerald-200 bg-white px-2.5 py-1 font-mono text-xs font-semibold text-[#15803D]">
+            {liveApk.apkUrl && liveApk.version
+              ? `APK v${liveApk.version}${liveApk.sizeMb ? ` · ${liveApk.sizeMb}` : ''}`
+              : `App v${updater?.currentVersion || '1.2.0'}`}
+          </span>
+        </div>
+
+        <div className="space-y-4 p-6">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <a
+              href={activeApkDownloadUrl}
+              download="VyaparKhata.apk"
+              className="inline-flex items-center gap-2 rounded-lg bg-[#15803D] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#166534] transition-colors min-h-[42px]"
+            >
+              <Download className="h-4 w-4 shrink-0" />
+              <span>Download Android APK (.apk)</span>
+            </a>
+            <a
+              href={activeReleasesUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors min-h-[42px]"
+            >
+              <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+              <span>View GitHub Releases</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => void copyText('apk-url', activeApkDownloadUrl)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[42px]"
+            >
+              {copiedKey === 'apk-url' ? (
+                <Check className="h-3.5 w-3.5 text-emerald-700" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+              <span>Copy Direct APK Link</span>
+            </button>
+            <a
+              href={whatsappApkShareUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-[#15803D] hover:bg-emerald-100 min-h-[42px]"
+            >
+              <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+              <span>Share APK on WhatsApp</span>
+            </a>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              Public Direct APK Link (No GitHub Login Required)
+            </div>
+            <div className="mt-1 break-all font-mono text-xs text-slate-800">
+              {activeApkDownloadUrl}
+            </div>
+            {liveApk.checked && !liveApk.apkUrl && (
+              <p className="mt-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+                <strong>One-time publish step:</strong> Push this update to GitHub (<code className="font-mono">{apkLinks.repo}</code>) once — GitHub Actions will auto-build and host <code className="font-mono">VyaparKhata.apk</code> directly on <code className="font-mono">{cleanDomain}</code> (~2 mins) so anyone can download it with 1 click and zero GitHub login.
+              </p>
+            )}
+          </div>
+
+          <ol className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 text-xs text-slate-600">
+            <li className="rounded-lg border border-slate-200 bg-white p-3">
+              <div className="font-bold text-slate-900">1. Download APK</div>
+              <p className="mt-0.5 text-[11px] leading-relaxed">
+                Tap <strong>Download Android APK</strong> above on any Android phone or share the link via WhatsApp.
+              </p>
+            </li>
+            <li className="rounded-lg border border-slate-200 bg-white p-3">
+              <div className="font-bold text-slate-900">2. Allow &amp; Install</div>
+              <p className="mt-0.5 text-[11px] leading-relaxed">
+                Tap the downloaded <code className="font-mono">.apk</code> file and allow &ldquo;Install from this source&rdquo; once.
+              </p>
+            </li>
+            <li className="rounded-lg border border-slate-200 bg-white p-3">
+              <div className="font-bold text-slate-900">3. Sign In &amp; Auto-Updates</div>
+              <p className="mt-0.5 text-[11px] leading-relaxed">
+                Sign in with Username &amp; Password. Future updates notify automatically inside the APK.
+              </p>
+            </li>
+          </ol>
+        </div>
+      </section>
+
       {/* Section 0: Live App Links & GitHub Auto-Update Control */}
       <section className="rounded-xl border border-slate-200 bg-white">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-6 py-4">
@@ -187,9 +374,8 @@ export const SettingsHandoverView: React.FC<SettingsHandoverViewProps> = ({ upda
                 Mobile &amp; PWA Auto-Update Status
               </div>
               <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                Every mobile device checks <code className="font-mono text-slate-800">/version.json</code>, the
-                PWA Service Worker, and your GitHub Releases automatically on launch, every 15 minutes, and
-                whenever the app returns to the foreground.
+                Automatic update notifications appear <strong className="font-semibold text-slate-800">only inside the installed app</strong>{' '}
+                (mobile/desktop PWA or Android APK — never in normal web browser tabs) and only when a new commit or higher version is published.
               </p>
 
               <div className="mt-3 flex flex-wrap items-center gap-2">

@@ -12,10 +12,6 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -33,13 +29,22 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerified() && (
-        request.auth.token.email == 'neersarraf@gmail.com' ||
+      return isSignedIn() && (
+        (request.auth.token.email == 'neersarraf@gmail.com' && request.auth.token.email_verified == true) ||
+        request.auth.token.email == 'admin@vyaparkhata.local' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
 
-    // Validation Blueprints (Anti-Update-Gap)
+    function isApprovedUser() {
+      return isAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.approvalStatus == 'approved'
+      );
+    }
+
+    // Validation Blueprints (Anti-Update-Gap — 26 Total Enterprise Collections)
     function isValidAdminRecord(data) {
       return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
         data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
@@ -49,12 +54,22 @@ service cloud.firestore {
     }
 
     function isValidUserProfile(data) {
-      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'sellerId', 'createdAt', 'updatedAt']) &&
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'approvalStatus', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'username', 'displayName', 'email', 'phone',
+          'role', 'approvalStatus', 'requestedNote', 'approvedBy', 'approvedAt',
+          'sellerId', 'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.uid) &&
+        (!('username' in data) || (data.username is string && data.username.size() <= 48)) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 24)) &&
         data.role in ['admin', 'seller'] &&
+        data.approvalStatus in ['pending', 'approved', 'rejected'] &&
+        (!('requestedNote' in data) || (data.requestedNote is string && data.requestedNote.size() <= 240)) &&
+        (!('approvedBy' in data) || (data.approvedBy is string && data.approvedBy.size() <= 200)) &&
+        (!('approvedAt' in data) || (data.approvedAt is string && data.approvedAt.size() <= 40)) &&
         (!('sellerId' in data) || isOptionalId(data.sellerId)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -498,9 +513,198 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    // New Enterprise Governance & Trade Module Validators (Tables 19–26)
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'actorEmail', 'module', 'action', 'summary', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'actorEmail', 'module', 'action', 'referenceNo', 'summary', 'createdAtIso', 'createdAt'
+        ]) &&
+        data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 200 &&
+        data.module is string && data.module.size() >= 1 && data.module.size() <= 64 &&
+        data.action in ['create', 'update', 'delete', 'void', 'lock', 'unlock', 'backup', 'restore', 'convert', 'clear'] &&
+        (!('referenceNo' in data) || (data.referenceNo is string && data.referenceNo.size() <= 64)) &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 280 &&
+        (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 40)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFiscalYear(data) {
+      return data.keys().hasAll([
+          'label', 'startDate', 'endDate', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'label', 'startDate', 'endDate', 'status', 'lockedAt', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.label is string && data.label.size() >= 3 && data.label.size() <= 48 &&
+        data.startDate is string && data.startDate.size() >= 8 && data.startDate.size() <= 32 &&
+        data.endDate is string && data.endDate.size() >= 8 && data.endDate.size() <= 32 &&
+        data.status in ['open', 'locked'] &&
+        (!('lockedAt' in data) || (data.lockedAt is string && data.lockedAt.size() <= 40)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 240)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBackupSnapshot(data) {
+      return data.keys().hasAll([
+          'backupCode', 'createdByEmail', 'totalTables', 'totalRecords', 'checksum', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'backupCode', 'createdByEmail', 'totalTables', 'totalRecords', 'checksum', 'notes', 'createdAtIso', 'createdAt'
+        ]) &&
+        data.backupCode is string && data.backupCode.size() >= 3 && data.backupCode.size() <= 48 &&
+        data.backupCode.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.createdByEmail is string && data.createdByEmail.size() >= 3 && data.createdByEmail.size() <= 200 &&
+        data.totalTables is number && data.totalTables >= 1 && data.totalTables <= 500 &&
+        data.totalRecords is number && data.totalRecords >= 0 &&
+        data.checksum is string && data.checksum.size() >= 4 && data.checksum.size() <= 32 &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 240)) &&
+        (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 40)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidQuotation(data) {
+      return data.keys().hasAll([
+          'docNo', 'docType', 'businessUnitId', 'partyId', 'partyName',
+          'issueDate', 'validUntil', 'lineItems', 'subtotal', 'vatEnabled',
+          'vatAmount', 'totalAmount', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'docNo', 'docType', 'businessUnitId', 'partyId', 'partyName',
+          'issueDate', 'validUntil', 'lineItems', 'subtotal', 'vatEnabled',
+          'vatAmount', 'totalAmount', 'status', 'convertedRefNo', 'notes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.docNo is string && data.docNo.size() >= 2 && data.docNo.size() <= 40 &&
+        data.docNo.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.docType in ['quotation', 'purchase_order'] &&
+        isValidId(data.businessUnitId) &&
+        isValidId(data.partyId) &&
+        data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 120 &&
+        data.issueDate is string && data.issueDate.size() >= 8 && data.issueDate.size() <= 32 &&
+        data.validUntil is string && data.validUntil.size() >= 8 && data.validUntil.size() <= 32 &&
+        data.lineItems is list && data.lineItems.size() >= 1 && data.lineItems.size() <= 15 &&
+        data.lineItems[0] is map &&
+        data.subtotal is number && data.subtotal >= 0 &&
+        data.vatEnabled is bool &&
+        data.vatAmount is number && data.vatAmount >= 0 &&
+        data.totalAmount is number && data.totalAmount >= 0 &&
+        data.status in ['draft', 'sent', 'accepted', 'converted', 'cancelled'] &&
+        (!('convertedRefNo' in data) || (data.convertedRefNo is string && data.convertedRefNo.size() <= 48)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 240)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChequeRecord(data) {
+      return data.keys().hasAll([
+          'chequeNo', 'direction', 'businessUnitId', 'partyId', 'partyName',
+          'bankName', 'chequeDate', 'amount', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'chequeNo', 'direction', 'businessUnitId', 'partyId', 'partyName',
+          'bankName', 'chequeDate', 'amount', 'status', 'referenceNo', 'voucherId', 'notes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.chequeNo is string && data.chequeNo.size() >= 2 && data.chequeNo.size() <= 40 &&
+        data.direction in ['received', 'issued'] &&
+        isValidId(data.businessUnitId) &&
+        isValidId(data.partyId) &&
+        data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 120 &&
+        data.bankName is string && data.bankName.size() >= 1 && data.bankName.size() <= 100 &&
+        data.chequeDate is string && data.chequeDate.size() >= 8 && data.chequeDate.size() <= 32 &&
+        data.amount is number && data.amount > 0 &&
+        data.status in ['pending', 'deposited', 'cleared', 'bounced', 'cancelled'] &&
+        (!('referenceNo' in data) || (data.referenceNo is string && data.referenceNo.size() <= 48)) &&
+        (!('voucherId' in data) || isOptionalId(data.voucherId)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 240)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWarehouseLocation(data) {
+      return data.keys().hasAll([
+          'code', 'name', 'businessUnitId', 'address', 'managerName',
+          'phone', 'capacityUnits', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code', 'name', 'businessUnitId', 'address', 'managerName',
+          'phone', 'capacityUnits', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 32 &&
+        data.code.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        isValidId(data.businessUnitId) &&
+        data.address is string && data.address.size() >= 1 && data.address.size() <= 200 &&
+        data.managerName is string && data.managerName.size() >= 1 && data.managerName.size() <= 100 &&
+        data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 24 &&
+        data.capacityUnits is number && data.capacityUnits > 0 &&
+        data.status in ['active', 'inactive'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStockTransfer(data) {
+      return data.keys().hasAll([
+          'transferNo', 'transferDate', 'fromWarehouseId', 'fromWarehouseName',
+          'toWarehouseId', 'toWarehouseName', 'gradeId', 'gradeName',
+          'quantity', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'transferNo', 'transferDate', 'fromWarehouseId', 'fromWarehouseName',
+          'toWarehouseId', 'toWarehouseName', 'gradeId', 'gradeName',
+          'quantity', 'driverInfo', 'status', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.transferNo is string && data.transferNo.size() >= 2 && data.transferNo.size() <= 40 &&
+        data.transferNo.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.transferDate is string && data.transferDate.size() >= 8 && data.transferDate.size() <= 32 &&
+        isValidId(data.fromWarehouseId) &&
+        data.fromWarehouseName is string && data.fromWarehouseName.size() >= 1 && data.fromWarehouseName.size() <= 120 &&
+        isValidId(data.toWarehouseId) &&
+        data.fromWarehouseId != data.toWarehouseId &&
+        data.toWarehouseName is string && data.toWarehouseName.size() >= 1 && data.toWarehouseName.size() <= 120 &&
+        isValidId(data.gradeId) &&
+        data.gradeName is string && data.gradeName.size() >= 1 && data.gradeName.size() <= 100 &&
+        data.quantity is number && data.quantity > 0 && data.quantity <= 50000 &&
+        (!('driverInfo' in data) || (data.driverInfo is string && data.driverInfo.size() <= 120)) &&
+        data.status in ['in_transit', 'completed', 'cancelled'] &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 240)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFixedAsset(data) {
+      return data.keys().hasAll([
+          'assetCode', 'name', 'category', 'businessUnitId', 'purchaseDate',
+          'purchaseCost', 'depreciationRatePct', 'salvageValue', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'assetCode', 'name', 'category', 'businessUnitId', 'purchaseDate',
+          'purchaseCost', 'depreciationRatePct', 'salvageValue', 'location',
+          'status', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.assetCode is string && data.assetCode.size() >= 2 && data.assetCode.size() <= 32 &&
+        data.assetCode.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        isValidId(data.businessUnitId) &&
+        data.purchaseDate is string && data.purchaseDate.size() >= 8 && data.purchaseDate.size() <= 32 &&
+        data.purchaseCost is number && data.purchaseCost > 0 &&
+        data.depreciationRatePct is number && data.depreciationRatePct >= 0 && data.depreciationRatePct <= 100 &&
+        data.salvageValue is number && data.salvageValue >= 0 && data.salvageValue <= data.purchaseCost &&
+        (!('location' in data) || (data.location is string && data.location.size() <= 120)) &&
+        data.status in ['active', 'disposed'] &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 240)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // 1. Admins registry
     match /admins/{userId} {
-      allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
       allow list: if isAdmin();
       allow create: if isAdmin() && isValidId(userId) && isValidAdminRecord(incoming()) &&
         incoming().uid == userId && incoming().createdAt == request.time;
@@ -508,19 +712,26 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(userId);
     }
 
-    // 2. Users profile (PII isolated to owner or admin; role self-escalation blocked)
+    // 2. Users profile (PII isolated to owner or admin; role & approval self-escalation strictly blocked)
     match /users/{userId} {
-      allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
       allow list: if isAdmin();
-      allow create: if isVerified() && isValidId(userId) && isValidUserProfile(incoming()) &&
+      allow create: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming()) &&
         incoming().uid == userId &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
-          (request.auth.uid == userId && incoming().role == 'seller')
+          (
+            request.auth.uid == userId &&
+            incoming().role == 'seller' &&
+            incoming().approvalStatus == 'pending' &&
+            (!('approvedBy' in incoming()) || incoming().approvedBy == '') &&
+            (!('approvedAt' in incoming()) || incoming().approvedAt == '') &&
+            (!('sellerId' in incoming()) || incoming().sellerId == '')
+          )
         );
-      allow update: if isVerified() && isValidId(userId) && isValidUserProfile(incoming()) &&
+      allow update: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming()) &&
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
@@ -529,7 +740,8 @@ service cloud.firestore {
           (
             request.auth.uid == userId &&
             incoming().role == existing().role &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+            incoming().approvalStatus == existing().approvalStatus &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'updatedAt'])
           )
         );
       allow delete: if isAdmin() && isValidId(userId);
@@ -579,10 +791,10 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(logId);
     }
 
-    // 7. Product Catalog & Rates (Non-PII catalog readable by verified users; write Admin only)
+    // 7. Product Catalog & Rates (Non-PII catalog readable by Admin-approved users only; write Admin only)
     match /mandiRates/{gradeId} {
-      allow get: if isVerified() && isValidId(gradeId);
-      allow list: if isAdmin() || (isVerified() && resource.data.isActive == true);
+      allow get: if isApprovedUser() && isValidId(gradeId);
+      allow list: if isAdmin() || (isApprovedUser() && resource.data.isActive == true);
       allow create: if isAdmin() && isValidId(gradeId) && isValidMandiRate(incoming()) &&
         incoming().gradeId == gradeId && incoming().updatedAt == request.time;
       allow update: if isAdmin() && isValidId(gradeId) && isValidMandiRate(incoming()) &&
@@ -590,12 +802,12 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(gradeId);
     }
 
-    // 8. Parties & Customers (PII isolated to Admin or linked Buyer)
+    // 8. Parties & Customers (PII isolated to Admin or approved linked Buyer)
     match /sellers/{sellerId} {
-      allow get: if isVerified() && isValidId(sellerId) && (
+      allow get: if isApprovedUser() && isValidId(sellerId) && (
         isAdmin() || existing().linkedUid == request.auth.uid
       );
-      allow list: if isVerified() && (
+      allow list: if isApprovedUser() && (
         isAdmin() || resource.data.linkedUid == request.auth.uid
       );
       allow create: if isAdmin() && isValidId(sellerId) && isValidSeller(incoming()) &&
@@ -605,15 +817,15 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(sellerId);
     }
 
-    // 9. Sales Bills & Portal Order Requests
+    // 9. Sales Bills & Portal Order Requests (Admin-approved users only)
     match /orders/{orderId} {
-      allow get: if isVerified() && isValidId(orderId) && (
+      allow get: if isApprovedUser() && isValidId(orderId) && (
         isAdmin() || existing().sellerUid == request.auth.uid
       );
-      allow list: if isVerified() && (
+      allow list: if isApprovedUser() && (
         isAdmin() || resource.data.sellerUid == request.auth.uid
       );
-      allow create: if isVerified() && isValidId(orderId) && isValidOrder(incoming()) &&
+      allow create: if isApprovedUser() && isValidId(orderId) && isValidOrder(incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         existsAfter(/databases/$(database)/documents/sellers/$(incoming().sellerId)) &&
@@ -628,7 +840,7 @@ service cloud.firestore {
             incoming().udhaarAdded == 0
           )
         );
-      allow update: if isVerified() && isValidId(orderId) && isValidOrder(incoming()) &&
+      allow update: if isApprovedUser() && isValidId(orderId) && isValidOrder(incoming()) &&
         incoming().createdAt == existing().createdAt &&
         incoming().sellerId == existing().sellerId &&
         incoming().updatedAt == request.time &&
@@ -644,12 +856,12 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(orderId);
     }
 
-    // 10. Khata Ledger Entries (Immutable for buyers; strictly Admin-written)
+    // 10. Khata Ledger Entries (Immutable for buyers; strictly Admin-written; Admin-approved read only)
     match /ledgerEntries/{entryId} {
-      allow get: if isVerified() && isValidId(entryId) && (
+      allow get: if isApprovedUser() && isValidId(entryId) && (
         isAdmin() || existing().sellerUid == request.auth.uid
       );
-      allow list: if isVerified() && (
+      allow list: if isApprovedUser() && (
         isAdmin() || resource.data.sellerUid == request.auth.uid
       );
       allow create: if isAdmin() && isValidId(entryId) && isValidLedgerEntry(incoming()) &&
@@ -659,9 +871,9 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(entryId);
     }
 
-    // 11. Business Settings
+    // 11. Business Settings (Readable by Admin-approved users only)
     match /businessSettings/{settingId} {
-      allow get: if isVerified() && isValidId(settingId);
+      allow get: if isApprovedUser() && isValidId(settingId);
       allow list: if isAdmin();
       allow create: if isAdmin() && isValidId(settingId) && isValidBusinessSettings(incoming()) &&
         incoming().updatedAt == request.time;
@@ -748,6 +960,92 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().staffId == existing().staffId;
       allow delete: if isAdmin() && isValidId(entryId);
+    }
+
+    // 19. Immutable Append-Only Audit Trail (Admin read & create; update/delete permanently blocked)
+    match /auditLogs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId) && isValidAuditLog(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // 20. Fiscal Years & Accounting Period Lock (Admin only)
+    match /fiscalYears/{fyId} {
+      allow get: if isAdmin() && isValidId(fyId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(fyId) && isValidFiscalYear(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(fyId) && isValidFiscalYear(incoming()) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(fyId);
+    }
+
+    // 21. Backup Snapshot Registry (Admin only; immutable snapshots)
+    match /backupSnapshots/{snapId} {
+      allow get: if isAdmin() && isValidId(snapId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(snapId) && isValidBackupSnapshot(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(snapId);
+    }
+
+    // 22. Sales Quotations & Purchase Orders (Admin only)
+    match /quotations/{quoteId} {
+      allow get: if isAdmin() && isValidId(quoteId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(quoteId) && isValidQuotation(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(quoteId) && isValidQuotation(incoming()) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(quoteId);
+    }
+
+    // 23. Cheque & PDC Register (Admin only)
+    match /cheques/{chequeId} {
+      allow get: if isAdmin() && isValidId(chequeId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(chequeId) && isValidChequeRecord(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(chequeId) && isValidChequeRecord(incoming()) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(chequeId);
+    }
+
+    // 24. Multi-Godowns & Branch Stores (Admin only)
+    match /warehouses/{warehouseId} {
+      allow get: if isAdmin() && isValidId(warehouseId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(warehouseId) && isValidWarehouseLocation(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(warehouseId) && isValidWarehouseLocation(incoming()) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(warehouseId);
+    }
+
+    // 25. Inter-Godown Stock Transfers (Admin only)
+    match /stockTransfers/{transferId} {
+      allow get: if isAdmin() && isValidId(transferId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(transferId) && isValidStockTransfer(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(transferId) && isValidStockTransfer(incoming()) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(transferId);
+    }
+
+    // 26. Fixed Assets & Depreciation Register (Admin only)
+    match /fixedAssets/{assetId} {
+      allow get: if isAdmin() && isValidId(assetId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(assetId) && isValidFixedAsset(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(assetId) && isValidFixedAsset(incoming()) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(assetId);
     }
   }
 }

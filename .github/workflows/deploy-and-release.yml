@@ -40,8 +40,15 @@ jobs:
       - name: Run TypeScript type check
         run: npm run lint
 
-      - name: Run ERP & Update unit tests
-        run: npx tsx --test src/utils/accountingLogic.test.ts src/utils/mandiLogic.test.ts src/utils/karobarLogic.test.ts src/utils/updateLogic.test.ts
+      - name: Run ERP, Auth & Update unit tests
+        run: >-
+          npx tsx --test
+          src/utils/accountingLogic.test.ts
+          src/utils/mandiLogic.test.ts
+          src/utils/karobarLogic.test.ts
+          src/utils/updateLogic.test.ts
+          src/utils/enterpriseLogic.test.ts
+          src/utils/authLogic.test.ts
 
       - name: Read version & release notes
         id: meta
@@ -66,9 +73,91 @@ jobs:
           name: vyaparkhata-dist
           path: dist
 
-  publish_github_release:
-    name: Publish GitHub Release (Triggers Mobile Update Alert)
+  build_android_apk:
+    name: Build Installable Android APK
     needs: build_and_test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Download built web dist
+        uses: actions/download-artifact@v4
+        with:
+          name: vyaparkhata-dist
+          path: dist
+
+      - name: Install Capacitor Android builder (CI only)
+        run: npm install --no-save --no-audit --no-fund --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+
+      - name: Generate Capacitor Android config
+        run: |
+          cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "np.com.vyaparkhata.app",
+            "appName": "VyaparKhata ERP",
+            "webDir": "dist",
+            "server": {
+              "androidScheme": "https"
+            },
+            "android": {
+              "allowMixedContent": false
+            }
+          }
+          EOF
+
+      - name: Add Android platform & apply app version + icon
+        env:
+          APP_VERSION: ${{ needs.build_and_test.outputs.app_version }}
+        run: |
+          npx cap add android
+          npx cap sync android
+          if [ -f public/pwa-512x512.png ]; then
+            for dir in android/app/src/main/res/mipmap-*; do
+              if [ -d "$dir" ]; then
+                cp public/pwa-512x512.png "$dir/ic_launcher.png" || true
+                cp public/pwa-512x512.png "$dir/ic_launcher_round.png" || true
+                cp public/pwa-512x512.png "$dir/ic_launcher_foreground.png" || true
+              fi
+            done
+          fi
+          sed -i "s/versionName \"1.0\"/versionName \"${APP_VERSION}\"/" android/app/build.gradle || true
+
+      - name: Compile Android APK with Gradle
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Stage versioned & latest APK files
+        env:
+          APP_VERSION: ${{ needs.build_and_test.outputs.app_version }}
+        run: |
+          mkdir -p apk-out
+          cp android/app/build/outputs/apk/debug/app-debug.apk "apk-out/VyaparKhata-v${APP_VERSION}.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "apk-out/VyaparKhata-latest.apk"
+          ls -lh apk-out
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vyaparkhata-apk
+          path: apk-out/*.apk
+
+  publish_github_release:
+    name: Publish GitHub Release + Android APK
+    needs: [build_and_test, build_android_apk]
     runs-on: ubuntu-latest
     steps:
       - name: Download built dist
@@ -76,6 +165,12 @@ jobs:
         with:
           name: vyaparkhata-dist
           path: dist
+
+      - name: Download built Android APK
+        uses: actions/download-artifact@v4
+        with:
+          name: vyaparkhata-apk
+          path: apk-out
 
       - name: Package web release zip
         run: |
@@ -90,15 +185,18 @@ jobs:
           body: |
             ### What's New in v${{ needs.build_and_test.outputs.app_version }}
             - ${{ needs.build_and_test.outputs.commit_msg }}
-            - Automatic PWA & Mobile update notification enabled via `version.json` and GitHub Releases.
+            - Direct Android APK attached (`VyaparKhata-v${{ needs.build_and_test.outputs.app_version }}.apk` & `VyaparKhata-latest.apk`).
+            - Automatic in-app update notification enabled via `version.json` and GitHub Releases.
           files: |
+            apk-out/VyaparKhata-v${{ needs.build_and_test.outputs.app_version }}.apk
+            apk-out/VyaparKhata-latest.apk
             VyaparKhata-v${{ needs.build_and_test.outputs.app_version }}-web.zip
             dist/version.json
           make_latest: true
 
   deploy_github_pages:
-    name: Auto-Deploy Live Web/PWA (GitHub Pages)
-    needs: build_and_test
+    name: Auto-Deploy Live Web/PWA + Direct Public APK (GitHub Pages)
+    needs: [build_and_test, build_android_apk]
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -116,10 +214,9 @@ jobs:
         if: steps.pages.outcome != 'success'
         run: |
           echo "GitHub Pages is not enabled yet on this repository."
-          echo "To enable live web auto-deploy:"
-          echo "1. Make the repository Public (or use GitHub Pro for Private Pages)."
-          echo "2. Open Settings -> Pages -> Build and deployment -> Source: GitHub Actions."
-          echo "3. Re-run this workflow or push a commit."
+          echo "To enable live web & direct APK auto-deploy:"
+          echo "1. Open Settings -> Pages -> Build and deployment -> Source: GitHub Actions."
+          echo "2. Re-run this workflow or push a commit."
 
       - name: Setup Node.js 22
         if: steps.pages.outcome == 'success'
@@ -136,7 +233,38 @@ jobs:
         env:
           VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}
           RELEASE_NOTES: ${{ needs.build_and_test.outputs.commit_msg }}
-        run: npm run build
+          PAGE_BASE_URL: ${{ steps.pages.outputs.origin }}${{ steps.pages.outputs.base_path }}
+        run: |
+          CLEAN_BASE="${PAGE_BASE_URL%/}"
+          APK_DOWNLOAD_URL="${CLEAN_BASE}/downloads/VyaparKhata.apk" npm run build
+
+      - name: Download built Android APK into public GitHub Pages folder
+        if: steps.pages.outcome == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: vyaparkhata-apk
+          path: apk-out
+
+      - name: Publish zero-login direct APK file & metadata on GitHub Pages
+        if: steps.pages.outcome == 'success'
+        env:
+          APP_VERSION: ${{ needs.build_and_test.outputs.app_version }}
+          PAGE_BASE_URL: ${{ steps.pages.outputs.origin }}${{ steps.pages.outputs.base_path }}
+        run: |
+          mkdir -p dist/downloads
+          cp apk-out/VyaparKhata-latest.apk dist/downloads/VyaparKhata.apk
+          cp apk-out/VyaparKhata-latest.apk dist/VyaparKhata.apk
+          APK_SIZE=$(stat -c%s dist/downloads/VyaparKhata.apk)
+          CLEAN_BASE="${PAGE_BASE_URL%/}"
+          cat << EOF > dist/downloads/apk-meta.json
+          {
+            "version": "${APP_VERSION}",
+            "sizeBytes": ${APK_SIZE},
+            "downloadUrl": "${CLEAN_BASE}/downloads/VyaparKhata.apk",
+            "updatedAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          }
+          EOF
+          ls -lh dist/downloads
 
       - name: Upload Pages artifact
         if: steps.pages.outcome == 'success'

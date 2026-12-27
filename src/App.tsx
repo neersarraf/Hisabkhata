@@ -17,6 +17,13 @@ import { FinancialReportsView } from './components/FinancialReportsView';
 import { ExpensesRojmelView } from './components/ExpensesRojmelView';
 import { ReturnsNotesView } from './components/ReturnsNotesView';
 import { StaffPayrollView } from './components/StaffPayrollView';
+import { QuotationsPOView } from './components/QuotationsPOView';
+import { ChequesPDCView } from './components/ChequesPDCView';
+import { WarehousesTransfersView } from './components/WarehousesTransfersView';
+import { FixedAssetsView } from './components/FixedAssetsView';
+import { GovernanceBackupView } from './components/GovernanceBackupView';
+import { UserApprovalsView } from './components/UserApprovalsView';
+import { PendingApprovalScreen } from './components/PendingApprovalScreen';
 import { SettingsHandoverView } from './components/SettingsHandoverView';
 import { SellerPortalView } from './components/SellerPortalView';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -24,7 +31,7 @@ import { UpdateNotificationBanner } from './components/UpdateNotificationBanner'
 import { useAppUpdater } from './hooks/useAppUpdater';
 
 const WorkspaceShell: React.FC = () => {
-  const { mode, authReady, loadingData, portalView, toast, settings } = useMandiStore();
+  const { mode, authReady, loadingData, approvalStatus, portalView, toast, settings } = useMandiStore();
   const updater = useAppUpdater(settings.githubRepo);
   const [adminTab, setAdminTab] = useState<AdminTab>('overview');
   const [newBillSignal, setNewBillSignal] = useState(0);
@@ -37,6 +44,10 @@ const WorkspaceShell: React.FC = () => {
   const [newExpenseSignal, setNewExpenseSignal] = useState(0);
   const [newReturnSignal, setNewReturnSignal] = useState(0);
   const [newStaffSignal, setNewStaffSignal] = useState(0);
+  const [newQuotationSignal, setNewQuotationSignal] = useState(0);
+  const [newChequeSignal, setNewChequeSignal] = useState(0);
+  const [newWarehouseSignal, setNewWarehouseSignal] = useState(0);
+  const [newAssetSignal, setNewAssetSignal] = useState(0);
   const [focusedSubledgerId, setFocusedSubledgerId] = useState<string | undefined>(undefined);
 
   const triggerNewBill = () => {
@@ -66,6 +77,17 @@ const WorkspaceShell: React.FC = () => {
     return (
       <>
         <AuthGate />
+        <ToastBanner toast={toast} />
+        <UpdateNotificationBanner updater={updater} />
+      </>
+    );
+  }
+
+  if (mode === 'cloud' && !loadingData && approvalStatus !== 'approved') {
+    return (
+      <>
+        <PendingApprovalScreen />
+        <ToastBanner toast={toast} />
         <UpdateNotificationBanner updater={updater} />
       </>
     );
@@ -84,8 +106,10 @@ const WorkspaceShell: React.FC = () => {
 
   const quickActionMap: Partial<Record<AdminTab, { label: string; handler: () => void }>> = {
     overview: { label: 'New Sales Bill', handler: triggerNewBill },
+    quotations: { label: 'New Quote / PO', handler: () => setNewQuotationSignal((n) => n + 1) },
     procurement: { label: 'Log Purchase', handler: triggerNewShipment },
     godown: { label: 'Add Item', handler: () => setNewItemSignal((n) => n + 1) },
+    warehouses: { label: 'Add Godown', handler: () => setNewWarehouseSignal((n) => n + 1) },
     billing: { label: 'New Sales Bill', handler: triggerNewBill },
     expenses: { label: 'Add Expense', handler: () => setNewExpenseSignal((n) => n + 1) },
     returns: { label: 'New Return Note', handler: () => setNewReturnSignal((n) => n + 1) },
@@ -93,6 +117,8 @@ const WorkspaceShell: React.FC = () => {
     gl: { label: 'New GL Account', handler: () => setNewGlSignal((n) => n + 1) },
     subledgers: { label: 'New Subledger', handler: () => setNewSubledgerSignal((n) => n + 1) },
     vouchers: { label: 'New Voucher', handler: () => setNewVoucherSignal((n) => n + 1) },
+    cheques: { label: 'Record Cheque', handler: () => setNewChequeSignal((n) => n + 1) },
+    assets: { label: 'Register Asset', handler: () => setNewAssetSignal((n) => n + 1) },
     sellers: { label: 'Add Party', handler: () => setNewPartySignal((n) => n + 1) },
   };
   const activeQuick = quickActionMap[adminTab];
@@ -122,10 +148,16 @@ const WorkspaceShell: React.FC = () => {
                 onOpenNewShipment={triggerNewShipment}
               />
             )}
+            {adminTab === 'quotations' && (
+              <QuotationsPOView openCreateSignal={newQuotationSignal} />
+            )}
             {adminTab === 'procurement' && (
               <ProcurementView openNewModalSignal={newShipmentSignal} />
             )}
             {adminTab === 'godown' && <GodownStockView openAddItemSignal={newItemSignal} />}
+            {adminTab === 'warehouses' && (
+              <WarehousesTransfersView openCreateSignal={newWarehouseSignal} />
+            )}
             {adminTab === 'billing' && (
               <OrdersBillingView openNewBillSignal={newBillSignal} />
             )}
@@ -149,6 +181,8 @@ const WorkspaceShell: React.FC = () => {
             {adminTab === 'vouchers' && (
               <VouchersDayBookView openNewVoucherSignal={newVoucherSignal} />
             )}
+            {adminTab === 'cheques' && <ChequesPDCView openCreateSignal={newChequeSignal} />}
+            {adminTab === 'assets' && <FixedAssetsView openCreateSignal={newAssetSignal} />}
             {adminTab === 'reports' && <FinancialReportsView />}
             {adminTab === 'sellers' && (
               <SellersDirectoryView
@@ -156,6 +190,8 @@ const WorkspaceShell: React.FC = () => {
                 onInspectSubledger={handleInspectSubledger}
               />
             )}
+            {adminTab === 'users' && <UserApprovalsView />}
+            {adminTab === 'governance' && <GovernanceBackupView />}
             {adminTab === 'settings' && <SettingsHandoverView updater={updater} />}
           </>
         )}
