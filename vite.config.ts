@@ -11,7 +11,14 @@ export default defineConfig(() => {
   const appVersion = pkg.version || '1.0.0';
   const buildTime = new Date().toISOString();
 
+  const basePath = process.env.VITE_BASE_PATH
+    ? process.env.VITE_BASE_PATH.endsWith('/')
+      ? process.env.VITE_BASE_PATH
+      : `${process.env.VITE_BASE_PATH}/`
+    : '/';
+
   return {
+    base: basePath,
     define: {
       __APP_VERSION__: JSON.stringify(appVersion),
       __BUILD_TIME__: JSON.stringify(buildTime),

@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - master
     tags:
       - 'v*'
   workflow_dispatch:
@@ -14,7 +15,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: 'vyaparkhata-deploy'
+  group: vyaparkhata-deploy
   cancel-in-progress: false
 
 jobs:
@@ -28,14 +29,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          cache: 'npm'
+          node-version: '22'
 
       - name: Install dependencies
-        run: npm ci || npm install
+        run: npm install --no-audit --no-fund --legacy-peer-deps
 
       - name: Run TypeScript type check
         run: npm run lint
@@ -49,69 +49,28 @@ jobs:
           APP_VERSION=$(node -p "require('./package.json').version")
           COMMIT_MSG=$(git log -1 --pretty=%s)
           echo "app_version=$APP_VERSION" >> "$GITHUB_OUTPUT"
-          echo "commit_msg=$COMMIT_MSG" >> "$GITHUB_OUTPUT"
+          {
+            echo "commit_msg<<EOF_MSG"
+            echo "$COMMIT_MSG"
+            echo "EOF_MSG"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Build production bundle & dist/version.json
         env:
           RELEASE_NOTES: ${{ steps.meta.outputs.commit_msg }}
         run: npm run build
 
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
-
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: dist
-
-      - name: Upload dist artifact for Firebase / Release
+      - name: Upload dist artifact
         uses: actions/upload-artifact@v4
         with:
           name: vyaparkhata-dist
           path: dist
 
-  deploy_github_pages:
-    name: Auto-Deploy Live Web/PWA (GitHub Pages)
-    needs: build_and_test
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
-
-  deploy_firebase_hosting:
-    name: Auto-Deploy to Firebase Hosting (Optional Custom Domain)
-    needs: build_and_test
-    if: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Download built dist
-        uses: actions/download-artifact@v4
-        with:
-          name: vyaparkhata-dist
-          path: dist
-
-      - name: Deploy to Firebase Hosting live channel
-        uses: FirebaseExtended/action-hosting-deploy@v0
-        with:
-          repoToken: ${{ secrets.GITHUB_TOKEN }}
-          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          channelId: live
-
   publish_github_release:
     name: Publish GitHub Release (Triggers Mobile Update Alert)
-    needs: [build_and_test, deploy_github_pages]
+    needs: build_and_test
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
       - name: Download built dist
         uses: actions/download-artifact@v4
         with:
@@ -136,3 +95,44 @@ jobs:
             VyaparKhata-v${{ needs.build_and_test.outputs.app_version }}-web.zip
             dist/version.json
           make_latest: true
+
+  deploy_github_pages:
+    name: Auto-Deploy Live Web/PWA (GitHub Pages)
+    needs: build_and_test
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Configure GitHub Pages
+        id: pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund --legacy-peer-deps
+
+      - name: Build for GitHub Pages base path
+        env:
+          VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+          RELEASE_NOTES: ${{ needs.build_and_test.outputs.commit_msg }}
+        run: npm run build
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

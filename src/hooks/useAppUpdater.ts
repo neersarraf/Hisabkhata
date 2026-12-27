@@ -104,9 +104,11 @@ export function useAppUpdater(githubRepoInput?: string): AppUpdateState {
 
       let detected: UpdateCheckResult | null = null;
 
-      // 2. Fetch live /version.json (NetworkOnly + cache-busting query)
+      // 2. Fetch live version.json (NetworkOnly + cache-busting query, supports root & GitHub Pages subpath)
       try {
-        const res = await fetch(`/version.json?t=${Date.now()}`, {
+        const base = import.meta.env.BASE_URL || '/';
+        const versionUrl = `${base.endsWith('/') ? base : `${base}/`}version.json?t=${Date.now()}`;
+        const res = await fetch(versionUrl, {
           cache: 'no-store',
           headers: { Accept: 'application/json' },
         });
