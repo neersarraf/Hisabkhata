@@ -124,21 +124,28 @@ jobs:
           npx cap add android
           npx cap sync android
           if [ -f public/pwa-512x512.png ]; then
-            for dir in android/app/src/main/res/mipmap-*; do
+            for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+              dir="android/app/src/main/res/mipmap-${density}"
               if [ -d "$dir" ]; then
-                cp public/pwa-512x512.png "$dir/ic_launcher.png" || true
-                cp public/pwa-512x512.png "$dir/ic_launcher_round.png" || true
-                cp public/pwa-512x512.png "$dir/ic_launcher_foreground.png" || true
+                [ -f "$dir/ic_launcher.png" ] && cp public/pwa-512x512.png "$dir/ic_launcher.png"
+                [ -f "$dir/ic_launcher_round.png" ] && cp public/pwa-512x512.png "$dir/ic_launcher_round.png"
+                [ -f "$dir/ic_launcher_foreground.png" ] && cp public/pwa-512x512.png "$dir/ic_launcher_foreground.png"
               fi
             done
           fi
           sed -i "s/versionName \"1.0\"/versionName \"${APP_VERSION}\"/" android/app/build.gradle || true
 
-      - name: Compile Android APK with Gradle
+      - name: Accept Android SDK licenses & compile APK with Gradle
         run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+          if [ -n "${ANDROID_HOME:-}" ]; then
+            echo "sdk.dir=${ANDROID_HOME}" > android/local.properties
+          fi
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Stage versioned & latest APK files
         env:
