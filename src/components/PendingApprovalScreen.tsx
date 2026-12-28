@@ -19,7 +19,7 @@ export const PendingApprovalScreen: React.FC = () => {
     currentUserProfile?.displayName || firebaseUser?.displayName || username;
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4">
+    <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4 pt-safe pb-safe">
       <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 shadow-xs text-center">
         <div
           className={`mx-auto flex h-12 w-12 items-center justify-center rounded-xl ${

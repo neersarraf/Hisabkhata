@@ -31,9 +31,16 @@
   }
 }
 
-/* Safe area bottom padding for mobile PWA / Android APK */
+/* Safe area padding for mobile PWA, iOS notch, and Android APK status/navigation bars */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
 .pb-safe {
-  padding-bottom: max(0.35rem, env(safe-area-inset-bottom));
+  padding-bottom: max(0.35rem, env(safe-area-inset-bottom, 0px));
+}
+.px-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
 }
 
 /* Print-only invoice layout */

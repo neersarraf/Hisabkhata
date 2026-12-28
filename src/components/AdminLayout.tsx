@@ -212,49 +212,51 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Desktop & Mobile Compact Top Bar */}
-        <header className="sticky top-0 z-30 flex h-13 lg:h-16 items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-xs lg:px-8 print:hidden">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              aria-label="Open menu"
-              className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 lg:hidden"
-            >
-              <Menu className="h-5 w-5" />
-            </button>
-            <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="hidden sm:inline text-slate-400 whitespace-nowrap">ERP Admin</span>
-              <span className="hidden sm:inline text-slate-300" aria-hidden="true">/</span>
-              <h1 className="font-display text-base font-bold text-slate-900 truncate">
-                {activeItem.label}
-              </h1>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setPortalView('seller')}
-              className="hidden sm:inline-flex lg:hidden items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap min-h-[40px]"
-            >
-              <Smartphone className="h-3.5 w-3.5" />
-              <span>Buyer View</span>
-            </button>
-
-            <div className="hidden md:block lg:hidden">
-              <PWAInstallButton variant="topbar" />
-            </div>
-
-            {onQuickAction && quickActionLabel && (
+        {/* Desktop & Mobile Compact Top Bar (safe-area aware) */}
+        <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs pt-safe print:hidden">
+          <div className="flex h-[54px] lg:h-16 items-center justify-between gap-4 px-4 lg:px-8">
+            <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
-                onClick={onQuickAction}
-                className="rounded-lg bg-[#15803D] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#166534] transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
+                onClick={() => setMobileMenuOpen(true)}
+                aria-label="Open menu"
+                className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 lg:hidden"
               >
-                {quickActionLabel}
+                <Menu className="h-5 w-5" />
               </button>
-            )}
+              <div className="flex items-center gap-2 text-sm min-w-0">
+                <span className="hidden sm:inline text-slate-400 whitespace-nowrap">ERP Admin</span>
+                <span className="hidden sm:inline text-slate-300" aria-hidden="true">/</span>
+                <h1 className="font-display text-base font-bold text-slate-900 truncate">
+                  {activeItem.label}
+                </h1>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPortalView('seller')}
+                className="hidden sm:inline-flex lg:hidden items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap min-h-[40px]"
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                <span>Buyer View</span>
+              </button>
+
+              <div className="hidden md:block lg:hidden">
+                <PWAInstallButton variant="topbar" />
+              </div>
+
+              {onQuickAction && quickActionLabel && (
+                <button
+                  type="button"
+                  onClick={onQuickAction}
+                  className="rounded-lg bg-[#15803D] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#166534] transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
+                >
+                  {quickActionLabel}
+                </button>
+              )}
+            </div>
           </div>
         </header>
 
@@ -318,10 +320,10 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         </main>
       </div>
 
-      {/* Mobile Bottom Tab Bar (Thumb-Zone Ergonomics, <= 60px) */}
+      {/* Mobile Bottom Tab Bar (Thumb-Zone Ergonomics, safe-area aware) */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed bottom-0 left-0 right-0 z-40 grid h-[60px] grid-cols-5 border-t border-slate-200 bg-white/95 backdrop-blur-md pb-safe lg:hidden"
+        className="fixed bottom-0 left-0 right-0 z-40 grid min-h-[60px] grid-cols-5 border-t border-slate-200 bg-white/95 backdrop-blur-md pt-1 pb-safe lg:hidden"
       >
         {MOBILE_BOTTOM_ITEMS.map((item) => {
           const Icon = item.icon;
@@ -356,8 +358,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <div className="relative z-10 flex w-72 max-w-[85vw] flex-col bg-[#0D241C] text-white shadow-2xl">
-            <div className="flex h-14 items-center justify-between border-b border-white/10 px-4">
+          <div className="relative z-10 flex w-72 max-w-[85vw] flex-col bg-[#0D241C] text-white shadow-2xl pt-safe pb-safe">
+            <div className="flex h-14 items-center justify-between border-b border-white/10 px-4 shrink-0">
               <span className="font-display text-base font-bold">VyaparKhata ERP</span>
               <button
                 type="button"

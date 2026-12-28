@@ -75,8 +75,8 @@ export const AuthGate: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-6 px-4 sm:px-6 py-3.5">
+      <header className="border-b border-slate-200 bg-white pt-safe">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 sm:px-6 py-3.5">
           <span className="font-display text-lg font-bold tracking-tight text-[#0D241C] whitespace-nowrap shrink-0">
             VyaparKhata Cloud
           </span>
@@ -96,10 +96,10 @@ export const AuthGate: React.FC = () => {
         </div>
       </header>
 
-      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-4 sm:px-6 py-8 lg:py-12">
-        <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-12 lg:gap-10">
-          {/* Left: Product Value + Local Preview Links */}
-          <div className="flex flex-col justify-center lg:col-span-6 lg:pt-4">
+      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-4 sm:px-6 py-5 pb-10 pb-safe lg:py-12">
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12 lg:gap-10">
+          {/* Left on desktop, below Login Card on mobile */}
+          <div className="order-2 flex flex-col justify-center lg:order-1 lg:col-span-6 lg:pt-4">
             <p className="text-xs font-semibold text-[#15803D]">
               Nepal Multi-Business Trading &amp; Shop ERP · 26 Cloud Tables
             </p>
@@ -159,8 +159,8 @@ export const AuthGate: React.FC = () => {
             </div>
           </div>
 
-          {/* Right: Username/Password Login + New User Registration Card */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs lg:col-span-6">
+          {/* Right on desktop, First above-the-fold on mobile */}
+          <div className="order-1 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs lg:order-2 lg:col-span-6">
             {/* Mode Switcher Tabs */}
             <div
               role="tablist"
