@@ -57,14 +57,19 @@ export const UpdateNotificationBanner: React.FC<UpdateNotificationBannerProps> =
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#15803D] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-60 min-h-[34px]"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${updater.isApplying ? 'animate-spin' : ''}`} />
-              <span>{updater.isApplying ? 'Updating...' : updater.isPreview ? 'Close Preview' : 'Update Now'}</span>
+              <span>
+                {updater.isApplying
+                  ? 'Downloading update...'
+                  : updater.isPreview
+                    ? 'Close Preview'
+                    : 'Update Now'}
+              </span>
             </button>
 
-            {updater.apkUrl && (
+            {updater.apkUrl && typeof window !== 'undefined' && window.location.hostname === 'localhost' && (
               <a
                 href={updater.apkUrl}
-                target="_blank"
-                rel="noopener noreferrer"
+                download="VyaparKhata.apk"
                 className="inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/20 min-h-[34px]"
               >
                 <ArrowDownToLine className="h-3.5 w-3.5" />

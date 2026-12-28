@@ -22,12 +22,26 @@ export const UserApprovalsView: React.FC = () => {
     approveUserAccount,
     rejectUserAccount,
     createDemoPendingUser,
+    createCompanyStaffUser,
+    seatStatus,
+    isReadOnlyMode,
+    activeLicense,
+    settings,
   } = useMandiStore();
 
   const [roleSelections, setRoleSelections] = useState<Record<string, UserRole>>({});
   const [sellerSelections, setSellerSelections] = useState<Record<string, string>>({});
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Create Company Staff Modal (for Corporate Admin up to licensed maxUsers)
+  const [showStaffModal, setShowStaffModal] = useState(false);
+  const [staffName, setStaffName] = useState('');
+  const [staffUsername, setStaffUsername] = useState('');
+  const [staffPassword, setStaffPassword] = useState('');
+  const [staffPhone, setStaffPhone] = useState('');
+  const [staffRole, setStaffRole] = useState<'staff' | 'seller'>('staff');
+  const [staffSubmitting, setStaffSubmitting] = useState(false);
 
   // Local test signup modal (visible in Local Workspace mode)
   const [showDemoSignup, setShowDemoSignup] = useState(false);
@@ -49,9 +63,37 @@ export const UserApprovalsView: React.FC = () => {
     [userProfiles]
   );
   const adminUsersCount = useMemo(
-    () => approvedUsers.filter((u) => u.role === 'admin').length,
+    () =>
+      approvedUsers.filter(
+        (u) => u.role === 'admin' || u.role === 'corporate_admin' || u.role === 'master_admin'
+      ).length,
     [approvedUsers]
   );
+
+  const handleCreateStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setStaffSubmitting(true);
+    try {
+      await createCompanyStaffUser({
+        displayName: staffName.trim(),
+        identifier: staffUsername.trim(),
+        password: staffPassword,
+        phone: staffPhone.trim(),
+        role: staffRole,
+      });
+      setShowStaffModal(false);
+      setStaffName('');
+      setStaffUsername('');
+      setStaffPassword('');
+      setStaffPhone('');
+      setStaffRole('staff');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not create company staff account.');
+    } finally {
+      setStaffSubmitting(false);
+    }
+  };
 
   const handleApprove = async (uid: string, defaultRole: UserRole = 'seller') => {
     setErrorMsg(null);
@@ -99,8 +141,63 @@ export const UserApprovalsView: React.FC = () => {
     }
   };
 
+  const seatPct = Math.min(
+    100,
+    Math.round((seatStatus.used / Math.max(1, seatStatus.max)) * 100)
+  );
+
   return (
     <div className="space-y-6">
+      {/* Licensed User Seat Quota Banner */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex-1 min-w-0 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-sm font-bold text-slate-900">
+                Licensed Company User Seats — {settings.firmName}
+              </h2>
+              <p className="text-xs text-slate-500">
+                {activeLicense
+                  ? `Plan: ${activeLicense.planTier.toUpperCase()} · Key: ${activeLicense.licenseKey} · Valid until ${activeLicense.expiryDate}`
+                  : 'Company team user seat allocation'}
+              </p>
+            </div>
+            <span
+              className={`font-mono text-sm font-bold tabular-nums ${
+                seatStatus.allowed ? 'text-[#15803D]' : 'text-rose-700'
+              }`}
+            >
+              {seatStatus.used} / {seatStatus.max} seats used
+            </span>
+          </div>
+          <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all ${
+                seatPct >= 95 ? 'bg-rose-600' : seatPct >= 80 ? 'bg-amber-500' : 'bg-[#15803D]'
+              }`}
+              style={{ width: `${seatPct}%` }}
+            />
+          </div>
+          {!seatStatus.allowed && (
+            <p className="text-xs font-medium text-rose-700">
+              {seatStatus.reason || 'Seat limit reached. Contact Master Admin to upgrade your plan seats.'}
+            </p>
+          )}
+        </div>
+        <button
+          type="button"
+          disabled={isReadOnlyMode || !seatStatus.allowed}
+          onClick={() => {
+            setErrorMsg(null);
+            setShowStaffModal(true);
+          }}
+          className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0D241C] px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0 min-h-[40px]"
+        >
+          <UserPlus className="h-4 w-4" />
+          <span>Add Company Staff</span>
+        </button>
+      </section>
+
       {/* KPI Strip */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-xl border border-slate-200 bg-white p-5">
@@ -123,7 +220,9 @@ export const UserApprovalsView: React.FC = () => {
           <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-[#15803D]">
             {approvedUsers.length}
           </div>
-          <div className="mt-1 text-xs text-slate-500">Active ERP &amp; Buyer accounts</div>
+          <div className="mt-1 text-xs text-slate-500">
+            {seatStatus.remaining} seat{seatStatus.remaining === 1 ? '' : 's'} remaining
+          </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
@@ -163,14 +262,14 @@ export const UserApprovalsView: React.FC = () => {
               Pending New User Requests ({pendingUsers.length})
             </h2>
           </div>
-          {mode === 'demo' && (
+          {mode === 'demo' && !isReadOnlyMode && (
             <button
               type="button"
               onClick={() => setShowDemoSignup(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#15803D] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#166534] min-h-[36px]"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[36px]"
             >
               <UserPlus className="h-3.5 w-3.5" />
-              <span>Add Test Signup Request</span>
+              <span>Simulate Signup Request</span>
             </button>
           )}
         </div>
@@ -195,7 +294,7 @@ export const UserApprovalsView: React.FC = () => {
                 </tr>
               ) : (
                 pendingUsers.map((u) => {
-                  const selectedRole = roleSelections[u.uid] || 'seller';
+                  const selectedRole = roleSelections[u.uid] || 'staff';
                   const selectedSeller = sellerSelections[u.uid] || '';
                   return (
                     <tr key={u.uid} className="hover:bg-slate-50/70">
@@ -223,8 +322,9 @@ export const UserApprovalsView: React.FC = () => {
                           }
                           className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
                         >
+                          <option value="staff">Company Staff (Operations)</option>
                           <option value="seller">Buyer / Party Portal</option>
-                          <option value="admin">Full ERP Admin</option>
+                          <option value="corporate_admin">Corporate Admin</option>
                         </select>
                       </td>
                       <td className="px-4 py-3">
@@ -245,16 +345,16 @@ export const UserApprovalsView: React.FC = () => {
                             ))}
                           </select>
                         ) : (
-                          <span className="text-[11px] text-slate-400">Full ERP access</span>
+                          <span className="text-[11px] text-slate-400">Company ERP access</span>
                         )}
                       </td>
                       <td className="px-4 py-3 text-right">
                         <div className="flex items-center justify-end gap-1.5">
                           <button
                             type="button"
-                            disabled={busyUid === u.uid}
+                            disabled={busyUid === u.uid || isReadOnlyMode || !seatStatus.allowed}
                             onClick={() => void handleApprove(u.uid, selectedRole)}
-                            className="inline-flex items-center gap-1 rounded-md bg-[#15803D] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#166534] disabled:opacity-60"
+                            className="inline-flex items-center gap-1 rounded-md bg-[#15803D] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#166534] disabled:opacity-50"
                           >
                             <CheckCircle2 className="h-3.5 w-3.5" />
                             <span>Approve</span>
@@ -319,13 +419,27 @@ export const UserApprovalsView: React.FC = () => {
                     <td className="px-4 py-3">
                       <span
                         className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold uppercase ${
-                          u.role === 'admin'
+                          u.role === 'admin' || u.role === 'corporate_admin' || u.role === 'master_admin'
                             ? 'bg-emerald-50 text-emerald-800'
-                            : 'bg-slate-100 text-slate-700'
+                            : u.role === 'staff'
+                              ? 'bg-sky-50 text-sky-800'
+                              : 'bg-slate-100 text-slate-700'
                         }`}
                       >
-                        {u.role === 'admin' ? <ShieldCheck className="h-3 w-3" /> : <UserCheck className="h-3 w-3" />}
-                        <span>{u.role === 'admin' ? 'Admin' : 'Buyer Portal'}</span>
+                        {u.role === 'admin' || u.role === 'corporate_admin' || u.role === 'master_admin' ? (
+                          <ShieldCheck className="h-3 w-3" />
+                        ) : (
+                          <UserCheck className="h-3 w-3" />
+                        )}
+                        <span>
+                          {u.role === 'corporate_admin'
+                            ? 'Corporate Admin'
+                            : u.role === 'admin'
+                              ? 'Admin'
+                              : u.role === 'staff'
+                                ? 'Staff'
+                                : 'Buyer Portal'}
+                        </span>
                       </span>
                     </td>
                     <td className="px-4 py-3">
@@ -350,18 +464,18 @@ export const UserApprovalsView: React.FC = () => {
                           {u.approvalStatus !== 'approved' ? (
                             <button
                               type="button"
-                              disabled={busyUid === u.uid}
+                              disabled={busyUid === u.uid || isReadOnlyMode || !seatStatus.allowed}
                               onClick={() => void handleApprove(u.uid, u.role)}
-                              className="rounded-md bg-[#15803D] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#166534]"
+                              className="rounded-md bg-[#15803D] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#166534] disabled:opacity-50"
                             >
                               Approve
                             </button>
                           ) : (
                             <button
                               type="button"
-                              disabled={busyUid === u.uid}
+                              disabled={busyUid === u.uid || isReadOnlyMode}
                               onClick={() => void handleReject(u.uid)}
-                              className="rounded-md border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100"
+                              className="rounded-md border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
                             >
                               Revoke
                             </button>
@@ -380,15 +494,126 @@ export const UserApprovalsView: React.FC = () => {
       {/* Firebase Email/Password Setup Info */}
       <section className="rounded-xl border border-slate-200 bg-white p-5">
         <h3 className="font-display text-sm font-bold text-slate-900">
-          Cloud Username &amp; Password Setup Note
+          Company Team &amp; License Seat Governance
         </h3>
         <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-          Ensure <strong>Email/Password</strong> sign-in is enabled once in{' '}
-          <span className="font-mono text-slate-800">Firebase Console → Authentication → Sign-in method</span>.
-          Username <span className="font-mono font-bold text-slate-900">admin</span> maps to{' '}
-          <span className="font-mono text-slate-800">admin@vyaparkhata.local</span> and is automatically recognized as Primary Admin when claimed for the first time. All other new accounts remain locked until approved here.
+          Corporate Admins can create or approve staff and buyer accounts up to their active license seat limit ({seatStatus.max} seats). Need more seats or license renewal? Contact your Master Admin.
         </p>
       </section>
+
+      {/* Create Company Staff Modal */}
+      {showStaffModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <div className="w-full max-w-md rounded-xl bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+              <div>
+                <h3 className="font-display text-base font-bold text-slate-900">
+                  Add Company Staff / Buyer Account
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {seatStatus.remaining} licensed seat{seatStatus.remaining === 1 ? '' : 's'} remaining
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setShowStaffModal(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateStaff} className="space-y-3.5 p-5">
+              <div>
+                <label htmlFor="staff-usr-name" className="block text-xs font-semibold text-slate-700">
+                  Full Name *
+                </label>
+                <input
+                  id="staff-usr-name"
+                  type="text"
+                  required
+                  value={staffName}
+                  onChange={(e) => setStaffName(e.target.value)}
+                  placeholder="e.g. Hari Thapa"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor="staff-usr-role" className="block text-xs font-semibold text-slate-700">
+                  Role *
+                </label>
+                <select
+                  id="staff-usr-role"
+                  value={staffRole}
+                  onChange={(e) => setStaffRole(e.target.value as 'staff' | 'seller')}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                >
+                  <option value="staff">Company Staff (Billing, Stock &amp; Accounts)</option>
+                  <option value="seller">Buyer / Party Portal User</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="staff-usr-id" className="block text-xs font-semibold text-slate-700">
+                  Login Username *
+                </label>
+                <input
+                  id="staff-usr-id"
+                  type="text"
+                  required
+                  value={staffUsername}
+                  onChange={(e) => setStaffUsername(e.target.value)}
+                  placeholder="e.g. hari_cashier"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor="staff-usr-pass" className="block text-xs font-semibold text-slate-700">
+                  Password (min 6 chars) *
+                </label>
+                <input
+                  id="staff-usr-pass"
+                  type="password"
+                  required
+                  minLength={6}
+                  value={staffPassword}
+                  onChange={(e) => setStaffPassword(e.target.value)}
+                  placeholder="Set initial password"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor="staff-usr-phone" className="block text-xs font-semibold text-slate-700">
+                  Phone (Optional)
+                </label>
+                <input
+                  id="staff-usr-phone"
+                  type="tel"
+                  value={staffPhone}
+                  onChange={(e) => setStaffPhone(e.target.value)}
+                  placeholder="98XXXXXXXX"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowStaffModal(false)}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={staffSubmitting}
+                  className="rounded-lg bg-[#15803D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-60"
+                >
+                  {staffSubmitting ? 'Creating...' : 'Create Staff Account'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Demo Signup Modal */}
       {showDemoSignup && (

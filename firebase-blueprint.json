@@ -54,7 +54,20 @@
         },
         "role": {
           "type": "string",
-          "enum": ["admin", "seller"]
+          "enum": ["master_admin", "corporate_admin", "admin", "staff", "seller"]
+        },
+        "companyId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "companyName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "createdByRole": {
+          "type": "string",
+          "enum": ["master_admin", "corporate_admin", "self"]
         },
         "approvalStatus": {
           "type": "string",
@@ -87,6 +100,73 @@
         }
       },
       "required": ["uid", "displayName", "email", "role", "approvalStatus", "createdAt", "updatedAt"]
+    },
+    "ClientCompany": {
+      "title": "ClientCompany",
+      "description": "Multi-tenant client company profile managed by Master Admin",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "tagline": { "type": "string", "maxLength": 160 },
+        "logoDataUrl": { "type": "string", "maxLength": 220000 },
+        "panVatNo": { "type": "string", "maxLength": 40 },
+        "registrationNo": { "type": "string", "maxLength": 60 },
+        "address": { "type": "string", "minLength": 2, "maxLength": 220 },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 24 },
+        "email": { "type": "string", "maxLength": 200 },
+        "invoiceFooter": { "type": "string", "maxLength": 240 },
+        "defaultVatRate": { "type": "number" },
+        "fiscalYearLabel": { "type": "string", "maxLength": 32 },
+        "businessUnits": { "type": "array" },
+        "licenseId": { "type": "string", "maxLength": 128 },
+        "licenseKey": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "address", "phone", "licenseId", "licenseKey", "status", "createdAt", "updatedAt"]
+    },
+    "LicenseRecord": {
+      "title": "LicenseRecord",
+      "description": "SaaS license key, seat limit, expiry date, and suspension status",
+      "type": "object",
+      "properties": {
+        "licenseKey": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "normalizedKey": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "companyId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "planTier": { "type": "string", "enum": ["starter", "business", "enterprise"] },
+        "maxUsers": { "type": "number" },
+        "issuedDate": { "type": "string", "maxLength": 32 },
+        "expiryDate": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["active", "suspended", "revoked"] },
+        "notes": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["licenseKey", "normalizedKey", "companyId", "companyName", "planTier", "maxUsers", "issuedDate", "expiryDate", "status", "createdAt", "updatedAt"]
+    },
+    "LicenseLookupRecord": {
+      "title": "LicenseLookupRecord",
+      "description": "Pre-auth point lookup by exact normalized license key for company branding and activation",
+      "type": "object",
+      "properties": {
+        "normalizedKey": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "licenseKey": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "companyId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "logoDataUrl": { "type": "string", "maxLength": 220000 },
+        "tagline": { "type": "string", "maxLength": 160 },
+        "licenseId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "planTier": { "type": "string", "enum": ["starter", "business", "enterprise"] },
+        "maxUsers": { "type": "number" },
+        "expiryDate": { "type": "string", "maxLength": 32 },
+        "licenseStatus": { "type": "string", "enum": ["active", "suspended", "revoked"] },
+        "companyStatus": { "type": "string", "enum": ["active", "suspended"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["normalizedKey", "licenseKey", "companyId", "companyName", "licenseId", "planTier", "maxUsers", "expiryDate", "licenseStatus", "companyStatus", "updatedAt"]
     },
     "Supplier": {
       "title": "Supplier",
@@ -679,6 +759,9 @@
     }
   },
   "firestore": {
+    "/companies/{companyId}": { "schema": { "$ref": "#/entities/ClientCompany" }, "description": "Multi-tenant client companies registry (Master Admin manages; company members read own)" },
+    "/licenses/{licenseId}": { "schema": { "$ref": "#/entities/LicenseRecord" }, "description": "SaaS licenses with expiry, seat limit, and suspension status" },
+    "/licenseLookups/{normalizedKey}": { "schema": { "$ref": "#/entities/LicenseLookupRecord" }, "description": "Pre-auth point lookup by exact license key (list strictly denied)" },
     "/admins/{userId}": { "schema": { "$ref": "#/entities/AdminRecord" }, "description": "Trusted admin role lookup documents" },
     "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "User authentication profile and role linkage" },
     "/suppliers/{supplierId}": { "schema": { "$ref": "#/entities/Supplier" }, "description": "Supplier directory (admin-only)" },

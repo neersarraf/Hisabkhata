@@ -101,7 +101,28 @@ jobs:
       - name: Install Capacitor Android builder (CI only)
         run: npm install --no-save --no-audit --no-fund --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
 
-      - name: Generate Capacitor Android config
+      - name: Restore persistent Android signing keystore (prevents App not installed on upgrades)
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: vyaparkhata-android-keystore-v1
+
+      - name: Ensure consistent Android signing keystore exists
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkey -v \
+              -keystore ~/.android/debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=VyaparKhata ERP,O=VyaparKhata,C=NP"
+          fi
+
+      - name: Generate Capacitor Android config (Live OTA Updates Enabled)
         run: |
           cat << 'EOF' > capacitor.config.json
           {
@@ -109,7 +130,15 @@ jobs:
             "appName": "VyaparKhata ERP",
             "webDir": "dist",
             "server": {
-              "androidScheme": "https"
+              "url": "https://neersarraf.github.io/Hisabkhata/",
+              "androidScheme": "https",
+              "cleartext": false,
+              "allowNavigation": [
+                "neersarraf.github.io",
+                "*.firebaseapp.com",
+                "*.googleapis.com",
+                "accounts.google.com"
+              ]
             },
             "android": {
               "allowMixedContent": false
@@ -178,6 +207,11 @@ jobs:
               fi
             done
           fi
+          CLEAN_VER="${APP_VERSION%%-*}"
+          IFS='.' read -r V_MAJ V_MIN V_PAT <<< "$CLEAN_VER"
+          VERSION_CODE=$(( ${V_MAJ:-1} * 1000000 + ${V_MIN:-0} * 10000 + ${V_PAT:-0} * 100 + (${GITHUB_RUN_NUMBER:-1} % 100) ))
+          echo "Using Android versionCode=${VERSION_CODE} versionName=${APP_VERSION}"
+          sed -i "s/versionCode 1/versionCode ${VERSION_CODE}/" android/app/build.gradle || true
           sed -i "s/versionName \"1.0\"/versionName \"${APP_VERSION}\"/" android/app/build.gradle || true
 
       - name: Accept Android SDK licenses & compile APK with Gradle

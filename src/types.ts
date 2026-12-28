@@ -1,5 +1,89 @@
-export type UserRole = 'admin' | 'seller';
+export type UserRole = 'master_admin' | 'corporate_admin' | 'admin' | 'staff' | 'seller';
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
+
+export type LicensePlanTier = 'starter' | 'business' | 'enterprise';
+export type LicenseStatus = 'active' | 'suspended' | 'expired';
+export type CompanyStatus = 'active' | 'suspended';
+
+export interface ClientCompany {
+  id: string;
+  companyCode: string;
+  name: string;
+  tagline?: string;
+  logoDataUrl?: string;
+  panVatNo?: string;
+  registrationNo?: string;
+  address: string;
+  phone: string;
+  email?: string;
+  invoiceFooter?: string;
+  defaultVatRate?: number;
+  fiscalYearLabel?: string;
+  businessUnits?: BusinessUnit[];
+  status: CompanyStatus;
+  licenseId: string;
+  licenseKey: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  createdAtIso?: string;
+}
+
+export interface LicenseRecord {
+  id: string;
+  licenseKey: string;
+  normalizedKey: string;
+  companyId: string;
+  companyName: string;
+  planTier: LicensePlanTier;
+  maxUsers: number;
+  issuedDate: string; // YYYY-MM-DD
+  expiryDate: string; // YYYY-MM-DD
+  status: LicenseStatus;
+  activatedAt?: string;
+  activatedByUid?: string;
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface LicenseLookupRecord {
+  normalizedKey: string;
+  licenseKey: string;
+  licenseId: string;
+  companyId: string;
+  companyName: string;
+  tagline?: string;
+  logoDataUrl?: string;
+  status: LicenseStatus;
+  companyStatus: CompanyStatus;
+  expiryDate: string;
+  planTier: LicensePlanTier;
+  maxUsers: number;
+  updatedAt?: unknown;
+}
+
+export interface LicenseAccessState {
+  mode: 'active' | 'expiring_soon' | 'read_only';
+  canWrite: boolean;
+  reason: string;
+  statusLabel: string;
+  bannerMessage?: string;
+  daysRemaining: number;
+}
+
+export interface ActivatedDeviceCompany {
+  companyId: string;
+  companyName: string;
+  tagline?: string;
+  logoDataUrl?: string;
+  licenseKey: string;
+  normalizedKey: string;
+  licenseId: string;
+  planTier: LicensePlanTier;
+  maxUsers: number;
+  expiryDate: string;
+  activatedAt: string;
+}
 
 export type PaymentStatus = 'nagad_paid' | 'partial' | 'udhaar' | 'unbilled';
 export type PaymentMethod = 'cash' | 'credit' | 'mixed' | 'esewa' | 'khalti' | 'fonepay';
@@ -69,6 +153,9 @@ export interface UserProfile {
   phone?: string;
   role: UserRole;
   approvalStatus: ApprovalStatus;
+  companyId?: string;
+  companyName?: string;
+  createdByRole?: 'master_admin' | 'corporate_admin' | 'self';
   requestedNote?: string;
   approvedBy?: string;
   approvedAt?: string;
@@ -246,8 +333,13 @@ export interface LedgerEntry {
 
 export interface BusinessSettings {
   id: string;
+  companyId?: string;
   firmName: string;
+  tagline?: string;
+  logoDataUrl?: string;
   panVatNo?: string;
+  registrationNo?: string;
+  companyEmail?: string;
   godownAddress: string;
   adminWhatsapp: string;
   customDomain?: string;

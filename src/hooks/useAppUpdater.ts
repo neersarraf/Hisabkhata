@@ -258,20 +258,30 @@ export function useAppUpdater(githubRepoInput?: string): AppUpdateState {
 
     setIsApplying(true);
     try {
+      // 1. Activate waiting Service Worker if available
+      if (swRegistrationRef.current) {
+        await swRegistrationRef.current.update().catch(() => {});
+        if (swRegistrationRef.current.waiting) {
+          swRegistrationRef.current.waiting.postMessage({ type: 'SKIP_WAITING' });
+        }
+      }
+
+      // 2. Purge stale cached JS/CSS bundles so Android WebView/PWA downloads the fresh update files
+      if ('caches' in window) {
+        const cacheNames = await caches.keys();
+        await Promise.all(cacheNames.map((name) => caches.delete(name)));
+      }
+
+      // 3. If update came from SW prompt, let vite-plugin-pwa activate and reload
       if (updateSwFnRef.current && updateInfo.source === 'service_worker') {
         await updateSwFnRef.current(true);
         return;
       }
 
-      // Clear stale browser caches so mobile PWA pulls the newest deployed bundle immediately
-      if ('caches' in window) {
-        const cacheNames = await caches.keys();
-        await Promise.all(cacheNames.map((name) => caches.delete(name)));
-      }
-      if (swRegistrationRef.current) {
-        await swRegistrationRef.current.update().catch(() => {});
-      }
-      window.location.reload();
+      // 4. Reload with clean origin/path so the latest deployed files load immediately
+      const url = new URL(window.location.href);
+      url.searchParams.set('_u', String(Date.now()));
+      window.location.replace(url.toString());
     } catch {
       window.location.reload();
     }

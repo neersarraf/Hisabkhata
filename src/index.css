@@ -43,23 +43,67 @@
   padding-right: env(safe-area-inset-right, 0px);
 }
 
-/* Print-only invoice layout */
+/* Print-only invoice and financial statement A4 layout */
+@page {
+  size: A4;
+  margin: 12mm;
+}
+
 @media print {
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
   body * {
     visibility: hidden;
   }
+
   #printable-invoice,
-  #printable-invoice * {
+  #printable-invoice *,
+  #printable-statement,
+  #printable-statement * {
     visibility: visible;
   }
-  #printable-invoice {
+
+  #printable-invoice,
+  #printable-statement {
     position: absolute;
     left: 0;
     top: 0;
     width: 100%;
-    padding: 0;
-    margin: 0;
+    padding: 0 !important;
+    margin: 0 !important;
     box-shadow: none !important;
     border: none !important;
+    background: #ffffff !important;
+  }
+
+  #printable-statement .print\:hidden,
+  #printable-invoice .print\:hidden {
+    display: none !important;
+    visibility: hidden !important;
+  }
+
+  #printable-statement table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    font-size: 10px !important;
+  }
+
+  #printable-statement thead {
+    display: table-header-group;
+  }
+
+  #printable-statement tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  #printable-statement .overflow-x-auto {
+    overflow: visible !important;
   }
 }

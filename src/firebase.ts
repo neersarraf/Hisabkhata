@@ -1,5 +1,5 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { getApps, initializeApp } from 'firebase/app';
+import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -10,6 +10,16 @@ export const googleProvider = new GoogleAuthProvider();
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
+
+/**
+ * Secondary Firebase Auth instance used exclusively by Master Admin & Corporate Admin
+ * to provision new client/staff accounts without signing out the currently active admin.
+ */
+export function getProvisionerAuth(): Auth {
+  const existing = getApps().find((a) => a.name === 'vyaparkhata-provisioner');
+  const provisionerApp = existing || initializeApp(firebaseConfig, 'vyaparkhata-provisioner');
+  return getAuth(provisionerApp);
+}
 
 async function testConnection() {
   try {

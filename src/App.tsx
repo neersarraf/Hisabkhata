@@ -1,8 +1,11 @@
 import React, { useState } from 'react';
 import type { AdminTab } from './types';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { PlatformTenantProvider, usePlatformTenant } from './context/PlatformTenantContext';
 import { MandiStoreProvider, useMandiStore } from './context/MandiStoreContext';
 import { AuthGate } from './components/AuthGate';
+import { MasterAdminAuthGate } from './components/MasterAdminAuthGate';
+import { MasterAdminConsole } from './components/MasterAdminConsole';
 import { AdminLayout } from './components/AdminLayout';
 import { AdminOverview } from './components/AdminOverview';
 import { ProcurementView } from './components/ProcurementView';
@@ -226,12 +229,29 @@ const ToastBanner: React.FC<{
   );
 };
 
+const PlatformRouter: React.FC = () => {
+  const { route, isMasterAuthenticated } = usePlatformTenant();
+
+  if (route === 'master_login') {
+    return isMasterAuthenticated ? <MasterAdminConsole /> : <MasterAdminAuthGate />;
+  }
+  if (route === 'master_console') {
+    return isMasterAuthenticated ? <MasterAdminConsole /> : <MasterAdminAuthGate />;
+  }
+
+  return (
+    <MandiStoreProvider>
+      <WorkspaceShell />
+    </MandiStoreProvider>
+  );
+};
+
 export default function App() {
   return (
     <ErrorBoundary>
-      <MandiStoreProvider>
-        <WorkspaceShell />
-      </MandiStoreProvider>
+      <PlatformTenantProvider>
+        <PlatformRouter />
+      </PlatformTenantProvider>
     </ErrorBoundary>
   );
 }

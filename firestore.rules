@@ -28,23 +28,79 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isAdmin() {
+    function userProfileExists() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isMasterAdmin() {
       return isSignedIn() && (
         (request.auth.token.email == 'neersarraf@gmail.com' && request.auth.token.email_verified == true) ||
         request.auth.token.email == 'admin@vyaparkhata.local' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        request.auth.token.email == 'masteradmin@vyaparkhata.local' ||
+        (userProfileExists() && userDoc().role == 'master_admin' && userDoc().approvalStatus == 'approved')
+      );
+    }
+
+    // Legacy root workspace admin (Master Admin or default-tenant admin)
+    function isAdmin() {
+      return isMasterAdmin() || (
+        isSignedIn() && (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+          (
+            userProfileExists() &&
+            userDoc().approvalStatus == 'approved' &&
+            userDoc().role in ['corporate_admin', 'admin'] &&
+            (!('companyId' in userDoc()) || userDoc().companyId == '' || userDoc().companyId == 'default')
+          )
+        )
       );
     }
 
     function isApprovedUser() {
       return isAdmin() || (
-        isSignedIn() &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.approvalStatus == 'approved'
+        userProfileExists() &&
+        userDoc().approvalStatus == 'approved'
       );
     }
 
-    // Validation Blueprints (Anti-Update-Gap — 26 Total Enterprise Collections)
+    // Multi-tenant company isolation & Read-Only Mode enforcement
+    function belongsToCompany(companyId) {
+      return isMasterAdmin() || (
+        userProfileExists() &&
+        userDoc().approvalStatus == 'approved' &&
+        ('companyId' in userDoc()) &&
+        userDoc().companyId == companyId
+      );
+    }
+
+    function isCompanyStaffOrAdmin(companyId) {
+      return isMasterAdmin() || (
+        belongsToCompany(companyId) &&
+        userDoc().role in ['corporate_admin', 'admin', 'staff']
+      );
+    }
+
+    function isCompanyAdmin(companyId) {
+      return isMasterAdmin() || (
+        belongsToCompany(companyId) &&
+        userDoc().role in ['corporate_admin', 'admin']
+      );
+    }
+
+    function isCompanyWritable(companyId) {
+      return isMasterAdmin() || (
+        exists(/databases/$(database)/documents/companies/$(companyId)) &&
+        get(/databases/$(database)/documents/companies/$(companyId)).data.status == 'active' &&
+        exists(/databases/$(database)/documents/licenses/$(get(/databases/$(database)/documents/companies/$(companyId)).data.licenseId)) &&
+        get(/databases/$(database)/documents/licenses/$(get(/databases/$(database)/documents/companies/$(companyId)).data.licenseId)).data.status == 'active'
+      );
+    }
+
+    // Validation Blueprints
     function isValidAdminRecord(data) {
       return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
         data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
@@ -57,7 +113,8 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'approvalStatus', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
           'uid', 'username', 'displayName', 'email', 'phone',
-          'role', 'approvalStatus', 'requestedNote', 'approvedBy', 'approvedAt',
+          'role', 'companyId', 'companyName', 'createdByRole',
+          'approvalStatus', 'requestedNote', 'approvedBy', 'approvedAt',
           'sellerId', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
@@ -65,13 +122,95 @@ service cloud.firestore {
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
         (!('phone' in data) || (data.phone is string && data.phone.size() <= 24)) &&
-        data.role in ['admin', 'seller'] &&
+        data.role in ['master_admin', 'corporate_admin', 'admin', 'staff', 'seller'] &&
+        (!('companyId' in data) || isOptionalId(data.companyId)) &&
+        (!('companyName' in data) || (data.companyName is string && data.companyName.size() <= 140)) &&
+        (!('createdByRole' in data) || data.createdByRole in ['master_admin', 'corporate_admin', 'self']) &&
         data.approvalStatus in ['pending', 'approved', 'rejected'] &&
         (!('requestedNote' in data) || (data.requestedNote is string && data.requestedNote.size() <= 240)) &&
         (!('approvedBy' in data) || (data.approvedBy is string && data.approvedBy.size() <= 200)) &&
         (!('approvedAt' in data) || (data.approvedAt is string && data.approvedAt.size() <= 40)) &&
         (!('sellerId' in data) || isOptionalId(data.sellerId)) &&
         data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidClientCompany(data) {
+      return data.keys().hasAll(['name', 'address', 'phone', 'licenseId', 'licenseKey', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'name', 'tagline', 'logoDataUrl', 'panVatNo', 'registrationNo',
+          'address', 'phone', 'email', 'invoiceFooter', 'defaultVatRate',
+          'fiscalYearLabel', 'businessUnits', 'licenseId', 'licenseKey',
+          'status', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 140 &&
+        (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 160)) &&
+        (!('logoDataUrl' in data) || (data.logoDataUrl is string && data.logoDataUrl.size() <= 220000)) &&
+        (!('panVatNo' in data) || (data.panVatNo is string && data.panVatNo.size() <= 40)) &&
+        (!('registrationNo' in data) || (data.registrationNo is string && data.registrationNo.size() <= 60)) &&
+        data.address is string && data.address.size() >= 2 && data.address.size() <= 220 &&
+        data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 24 &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+        (!('invoiceFooter' in data) || (data.invoiceFooter is string && data.invoiceFooter.size() <= 240)) &&
+        (!('defaultVatRate' in data) || (data.defaultVatRate is number && data.defaultVatRate >= 0 && data.defaultVatRate <= 30)) &&
+        (!('fiscalYearLabel' in data) || (data.fiscalYearLabel is string && data.fiscalYearLabel.size() <= 32)) &&
+        (!('businessUnits' in data) || (data.businessUnits is list && data.businessUnits.size() <= 10)) &&
+        isValidId(data.licenseId) &&
+        data.licenseKey is string && data.licenseKey.size() >= 8 && data.licenseKey.size() <= 40 &&
+        data.status in ['active', 'suspended'] &&
+        (!('createdByUid' in data) || isOptionalId(data.createdByUid)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLicenseRecord(data) {
+      return data.keys().hasAll([
+          'licenseKey', 'normalizedKey', 'companyId', 'companyName',
+          'planTier', 'maxUsers', 'issuedDate', 'expiryDate', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'licenseKey', 'normalizedKey', 'companyId', 'companyName',
+          'planTier', 'maxUsers', 'issuedDate', 'expiryDate', 'status',
+          'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.licenseKey is string && data.licenseKey.size() >= 8 && data.licenseKey.size() <= 40 &&
+        isValidId(data.normalizedKey) &&
+        isValidId(data.companyId) &&
+        data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 140 &&
+        data.planTier in ['starter', 'business', 'enterprise'] &&
+        data.maxUsers is number && data.maxUsers >= 1 && data.maxUsers <= 500 &&
+        data.issuedDate is string && data.issuedDate.size() >= 8 && data.issuedDate.size() <= 32 &&
+        data.expiryDate is string && data.expiryDate.size() >= 8 && data.expiryDate.size() <= 32 &&
+        data.status in ['active', 'suspended', 'revoked'] &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 240)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLicenseLookup(data) {
+      return data.keys().hasAll([
+          'normalizedKey', 'licenseKey', 'companyId', 'companyName',
+          'licenseId', 'planTier', 'maxUsers', 'expiryDate',
+          'licenseStatus', 'companyStatus', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'normalizedKey', 'licenseKey', 'companyId', 'companyName',
+          'logoDataUrl', 'tagline', 'licenseId', 'planTier', 'maxUsers',
+          'expiryDate', 'licenseStatus', 'companyStatus', 'updatedAt'
+        ]) &&
+        isValidId(data.normalizedKey) &&
+        data.licenseKey is string && data.licenseKey.size() >= 8 && data.licenseKey.size() <= 40 &&
+        isValidId(data.companyId) &&
+        data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 140 &&
+        (!('logoDataUrl' in data) || (data.logoDataUrl is string && data.logoDataUrl.size() <= 220000)) &&
+        (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 160)) &&
+        isValidId(data.licenseId) &&
+        data.planTier in ['starter', 'business', 'enterprise'] &&
+        data.maxUsers is number && data.maxUsers >= 1 && data.maxUsers <= 500 &&
+        data.expiryDate is string && data.expiryDate.size() >= 8 && data.expiryDate.size() <= 32 &&
+        data.licenseStatus in ['active', 'suspended', 'revoked'] &&
+        data.companyStatus in ['active', 'suspended'] &&
         data.updatedAt is timestamp;
     }
 
@@ -306,14 +445,20 @@ service cloud.firestore {
     function isValidBusinessSettings(data) {
       return data.keys().hasAll(['firmName', 'godownAddress', 'adminWhatsapp', 'updatedAt']) &&
         data.keys().hasOnly([
-          'firmName', 'panVatNo', 'godownAddress', 'adminWhatsapp',
+          'companyId', 'firmName', 'tagline', 'logoDataUrl', 'panVatNo', 'registrationNo',
+          'companyEmail', 'godownAddress', 'adminWhatsapp',
           'customDomain', 'githubRepo', 'invoiceFooter', 'defaultVatRate', 'fiscalYearLabel',
           'businessUnits', 'updatedAt'
         ]) &&
-        data.firmName is string && data.firmName.size() >= 1 && data.firmName.size() <= 120 &&
+        (!('companyId' in data) || isOptionalId(data.companyId)) &&
+        data.firmName is string && data.firmName.size() >= 1 && data.firmName.size() <= 140 &&
+        (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 160)) &&
+        (!('logoDataUrl' in data) || (data.logoDataUrl is string && data.logoDataUrl.size() <= 220000)) &&
         (!('panVatNo' in data) || (data.panVatNo is string && data.panVatNo.size() <= 40)) &&
-        data.godownAddress is string && data.godownAddress.size() >= 1 && data.godownAddress.size() <= 200 &&
-        data.adminWhatsapp is string && data.adminWhatsapp.size() >= 8 && data.adminWhatsapp.size() <= 20 &&
+        (!('registrationNo' in data) || (data.registrationNo is string && data.registrationNo.size() <= 60)) &&
+        (!('companyEmail' in data) || (data.companyEmail is string && data.companyEmail.size() <= 200)) &&
+        data.godownAddress is string && data.godownAddress.size() >= 1 && data.godownAddress.size() <= 220 &&
+        data.adminWhatsapp is string && data.adminWhatsapp.size() >= 6 && data.adminWhatsapp.size() <= 24 &&
         (!('customDomain' in data) || (data.customDomain is string && data.customDomain.size() <= 120)) &&
         (!('githubRepo' in data) || (data.githubRepo is string && data.githubRepo.size() <= 160)) &&
         (!('invoiceFooter' in data) || (data.invoiceFooter is string && data.invoiceFooter.size() <= 240)) &&
@@ -513,14 +658,9 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
-    // New Enterprise Governance & Trade Module Validators (Tables 19–26)
     function isValidAuditLog(data) {
-      return data.keys().hasAll([
-          'actorEmail', 'module', 'action', 'summary', 'createdAt'
-        ]) &&
-        data.keys().hasOnly([
-          'actorEmail', 'module', 'action', 'referenceNo', 'summary', 'createdAtIso', 'createdAt'
-        ]) &&
+      return data.keys().hasAll(['actorEmail', 'module', 'action', 'summary', 'createdAt']) &&
+        data.keys().hasOnly(['actorEmail', 'module', 'action', 'referenceNo', 'summary', 'createdAtIso', 'createdAt']) &&
         data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 200 &&
         data.module is string && data.module.size() >= 1 && data.module.size() <= 64 &&
         data.action in ['create', 'update', 'delete', 'void', 'lock', 'unlock', 'backup', 'restore', 'convert', 'clear'] &&
@@ -531,12 +671,8 @@ service cloud.firestore {
     }
 
     function isValidFiscalYear(data) {
-      return data.keys().hasAll([
-          'label', 'startDate', 'endDate', 'status', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'label', 'startDate', 'endDate', 'status', 'lockedAt', 'notes', 'createdAt', 'updatedAt'
-        ]) &&
+      return data.keys().hasAll(['label', 'startDate', 'endDate', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['label', 'startDate', 'endDate', 'status', 'lockedAt', 'notes', 'createdAt', 'updatedAt']) &&
         data.label is string && data.label.size() >= 3 && data.label.size() <= 48 &&
         data.startDate is string && data.startDate.size() >= 8 && data.startDate.size() <= 32 &&
         data.endDate is string && data.endDate.size() >= 8 && data.endDate.size() <= 32 &&
@@ -548,12 +684,8 @@ service cloud.firestore {
     }
 
     function isValidBackupSnapshot(data) {
-      return data.keys().hasAll([
-          'backupCode', 'createdByEmail', 'totalTables', 'totalRecords', 'checksum', 'createdAt'
-        ]) &&
-        data.keys().hasOnly([
-          'backupCode', 'createdByEmail', 'totalTables', 'totalRecords', 'checksum', 'notes', 'createdAtIso', 'createdAt'
-        ]) &&
+      return data.keys().hasAll(['backupCode', 'createdByEmail', 'totalTables', 'totalRecords', 'checksum', 'createdAt']) &&
+        data.keys().hasOnly(['backupCode', 'createdByEmail', 'totalTables', 'totalRecords', 'checksum', 'notes', 'createdAtIso', 'createdAt']) &&
         data.backupCode is string && data.backupCode.size() >= 3 && data.backupCode.size() <= 48 &&
         data.backupCode.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.createdByEmail is string && data.createdByEmail.size() >= 3 && data.createdByEmail.size() <= 200 &&
@@ -702,6 +834,261 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    // =========================================================================
+    // PLATFORM MULTI-TENANT CONTROL PLANE (Master Admin + Tenant Scoping)
+    // =========================================================================
+
+    // A. Client Companies Registry
+    match /companies/{companyId} {
+      allow get: if isValidId(companyId) && (isMasterAdmin() || belongsToCompany(companyId));
+      allow list: if isMasterAdmin();
+      allow create: if isMasterAdmin() && isValidId(companyId) && isValidClientCompany(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isMasterAdmin() && isValidId(companyId) && isValidClientCompany(incoming()) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isMasterAdmin() && isValidId(companyId);
+
+      // Tenant-isolated ERP subcollections (Read allowed in Read-Only mode; Writes strictly require active company + active license)
+      match /suppliers/{supplierId} {
+        allow get: if isCompanyStaffOrAdmin(companyId) && isValidId(supplierId);
+        allow list: if isCompanyStaffOrAdmin(companyId);
+        allow create: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(supplierId) && isValidSupplier(incoming()) && incoming().createdAt == request.time;
+        allow update: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(supplierId) && isValidSupplier(incoming()) && incoming().createdAt == existing().createdAt;
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(supplierId);
+      }
+
+      match /shipments/{shipmentId} {
+        allow get: if isCompanyStaffOrAdmin(companyId) && isValidId(shipmentId);
+        allow list: if isCompanyStaffOrAdmin(companyId);
+        allow create: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(shipmentId) && isValidShipment(incoming()) && incoming().createdAt == request.time;
+        allow update: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(shipmentId) && isValidShipment(incoming()) && incoming().createdAt == existing().createdAt;
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(shipmentId);
+      }
+
+      match /stockBatches/{batchId} {
+        allow get: if isCompanyStaffOrAdmin(companyId) && isValidId(batchId);
+        allow list: if isCompanyStaffOrAdmin(companyId);
+        allow create: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(batchId) && isValidStockBatch(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(batchId) && isValidStockBatch(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(batchId);
+      }
+
+      match /spoilageLogs/{logId} {
+        allow get: if isCompanyStaffOrAdmin(companyId) && isValidId(logId);
+        allow list: if isCompanyStaffOrAdmin(companyId);
+        allow create: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(logId) && isValidSpoilageLog(incoming()) && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(logId);
+      }
+
+      match /mandiRates/{gradeId} {
+        allow get: if belongsToCompany(companyId) && isValidId(gradeId);
+        allow list: if isCompanyStaffOrAdmin(companyId) || (belongsToCompany(companyId) && resource.data.isActive == true);
+        allow create: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(gradeId) && isValidMandiRate(incoming()) && incoming().gradeId == gradeId && incoming().updatedAt == request.time;
+        allow update: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(gradeId) && isValidMandiRate(incoming()) && incoming().gradeId == existing().gradeId && incoming().updatedAt == request.time;
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(gradeId);
+      }
+
+      match /sellers/{sellerId} {
+        allow get: if belongsToCompany(companyId) && isValidId(sellerId) && (isCompanyStaffOrAdmin(companyId) || existing().linkedUid == request.auth.uid);
+        allow list: if belongsToCompany(companyId) && (isCompanyStaffOrAdmin(companyId) || resource.data.linkedUid == request.auth.uid);
+        allow create: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(sellerId) && isValidSeller(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(sellerId) && isValidSeller(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(sellerId);
+      }
+
+      match /orders/{orderId} {
+        allow get: if belongsToCompany(companyId) && isValidId(orderId) && (isCompanyStaffOrAdmin(companyId) || existing().sellerUid == request.auth.uid);
+        allow list: if belongsToCompany(companyId) && (isCompanyStaffOrAdmin(companyId) || resource.data.sellerUid == request.auth.uid);
+        allow create: if belongsToCompany(companyId) && isCompanyWritable(companyId) && isValidId(orderId) && isValidOrder(incoming()) &&
+          incoming().createdAt == request.time && incoming().updatedAt == request.time &&
+          (
+            isCompanyStaffOrAdmin(companyId) ||
+            (
+              incoming().sellerUid == request.auth.uid &&
+              incoming().orderStatus == 'pending_approval' &&
+              incoming().paymentStatus == 'unbilled' &&
+              incoming().nagadPaid == 0 &&
+              incoming().udhaarAdded == 0
+            )
+          );
+        allow update: if belongsToCompany(companyId) && isCompanyWritable(companyId) && isValidId(orderId) && isValidOrder(incoming()) &&
+          incoming().createdAt == existing().createdAt && incoming().sellerId == existing().sellerId && incoming().updatedAt == request.time &&
+          (
+            isCompanyStaffOrAdmin(companyId) ||
+            (
+              existing().sellerUid == request.auth.uid &&
+              existing().orderStatus == 'pending_approval' &&
+              incoming().orderStatus == 'cancelled' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'updatedAt'])
+            )
+          );
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(orderId);
+      }
+
+      match /ledgerEntries/{entryId} {
+        allow get: if belongsToCompany(companyId) && isValidId(entryId) && (isCompanyStaffOrAdmin(companyId) || existing().sellerUid == request.auth.uid);
+        allow list: if belongsToCompany(companyId) && (isCompanyStaffOrAdmin(companyId) || resource.data.sellerUid == request.auth.uid);
+        allow create: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(entryId) && isValidLedgerEntry(incoming()) && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(entryId);
+      }
+
+      match /businessSettings/{settingId} {
+        allow get: if belongsToCompany(companyId) && isValidId(settingId);
+        allow list: if isCompanyStaffOrAdmin(companyId);
+        allow create: if (isMasterAdmin() || (isCompanyAdmin(companyId) && isCompanyWritable(companyId))) && isValidId(settingId) && isValidBusinessSettings(incoming()) && incoming().updatedAt == request.time;
+        allow update: if (isMasterAdmin() || (isCompanyAdmin(companyId) && isCompanyWritable(companyId))) && isValidId(settingId) && isValidBusinessSettings(incoming()) && incoming().updatedAt == request.time;
+        allow delete: if isMasterAdmin() && isValidId(settingId);
+      }
+
+      match /glAccounts/{glId} {
+        allow get: if isCompanyStaffOrAdmin(companyId) && isValidId(glId);
+        allow list: if isCompanyStaffOrAdmin(companyId);
+        allow create: if (isMasterAdmin() || (isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId))) && isValidId(glId) && isValidGLAccount(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(glId) && isValidGLAccount(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(glId);
+      }
+
+      match /subledgers/{subId} {
+        allow get: if isCompanyStaffOrAdmin(companyId) && isValidId(subId);
+        allow list: if isCompanyStaffOrAdmin(companyId);
+        allow create: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(subId) && isValidSubledger(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(subId) && isValidSubledger(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(subId);
+      }
+
+      match /vouchers/{voucherId} {
+        allow get: if isCompanyStaffOrAdmin(companyId) && isValidId(voucherId);
+        allow list: if isCompanyStaffOrAdmin(companyId);
+        allow create: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(voucherId) && isValidVoucher(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(voucherId) && isValidVoucher(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(voucherId);
+      }
+
+      match /expenses/{expenseId} {
+        allow get: if isCompanyStaffOrAdmin(companyId) && isValidId(expenseId);
+        allow list: if isCompanyStaffOrAdmin(companyId);
+        allow create: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(expenseId) && isValidDailyExpense(incoming()) && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(expenseId);
+      }
+
+      match /returnNotes/{noteId} {
+        allow get: if isCompanyStaffOrAdmin(companyId) && isValidId(noteId);
+        allow list: if isCompanyStaffOrAdmin(companyId);
+        allow create: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(noteId) && isValidReturnNote(incoming()) && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(noteId);
+      }
+
+      match /staffMembers/{staffId} {
+        allow get: if isCompanyStaffOrAdmin(companyId) && isValidId(staffId);
+        allow list: if isCompanyStaffOrAdmin(companyId);
+        allow create: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(staffId) && isValidStaffMember(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(staffId) && isValidStaffMember(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(staffId);
+      }
+
+      match /payrollEntries/{entryId} {
+        allow get: if isCompanyStaffOrAdmin(companyId) && isValidId(entryId);
+        allow list: if isCompanyStaffOrAdmin(companyId);
+        allow create: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(entryId) && isValidPayrollEntry(incoming()) && incoming().createdAt == request.time;
+        allow update: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(entryId) && isValidPayrollEntry(incoming()) && incoming().createdAt == existing().createdAt && incoming().staffId == existing().staffId;
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(entryId);
+      }
+
+      match /auditLogs/{logId} {
+        allow get: if isCompanyStaffOrAdmin(companyId) && isValidId(logId);
+        allow list: if isCompanyStaffOrAdmin(companyId);
+        allow create: if isCompanyStaffOrAdmin(companyId) && isValidId(logId) && isValidAuditLog(incoming()) && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if false;
+      }
+
+      match /fiscalYears/{fyId} {
+        allow get: if isCompanyStaffOrAdmin(companyId) && isValidId(fyId);
+        allow list: if isCompanyStaffOrAdmin(companyId);
+        allow create: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(fyId) && isValidFiscalYear(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(fyId) && isValidFiscalYear(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(fyId);
+      }
+
+      match /backupSnapshots/{snapId} {
+        allow get: if isCompanyStaffOrAdmin(companyId) && isValidId(snapId);
+        allow list: if isCompanyStaffOrAdmin(companyId);
+        allow create: if isCompanyAdmin(companyId) && isValidId(snapId) && isValidBackupSnapshot(incoming()) && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(snapId);
+      }
+
+      match /quotations/{quoteId} {
+        allow get: if isCompanyStaffOrAdmin(companyId) && isValidId(quoteId);
+        allow list: if isCompanyStaffOrAdmin(companyId);
+        allow create: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(quoteId) && isValidQuotation(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(quoteId) && isValidQuotation(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(quoteId);
+      }
+
+      match /cheques/{chequeId} {
+        allow get: if isCompanyStaffOrAdmin(companyId) && isValidId(chequeId);
+        allow list: if isCompanyStaffOrAdmin(companyId);
+        allow create: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(chequeId) && isValidChequeRecord(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(chequeId) && isValidChequeRecord(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(chequeId);
+      }
+
+      match /warehouses/{warehouseId} {
+        allow get: if isCompanyStaffOrAdmin(companyId) && isValidId(warehouseId);
+        allow list: if isCompanyStaffOrAdmin(companyId);
+        allow create: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(warehouseId) && isValidWarehouseLocation(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(warehouseId) && isValidWarehouseLocation(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(warehouseId);
+      }
+
+      match /stockTransfers/{transferId} {
+        allow get: if isCompanyStaffOrAdmin(companyId) && isValidId(transferId);
+        allow list: if isCompanyStaffOrAdmin(companyId);
+        allow create: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(transferId) && isValidStockTransfer(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(transferId) && isValidStockTransfer(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(transferId);
+      }
+
+      match /fixedAssets/{assetId} {
+        allow get: if isCompanyStaffOrAdmin(companyId) && isValidId(assetId);
+        allow list: if isCompanyStaffOrAdmin(companyId);
+        allow create: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(assetId) && isValidFixedAsset(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isCompanyStaffOrAdmin(companyId) && isCompanyWritable(companyId) && isValidId(assetId) && isValidFixedAsset(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow delete: if isCompanyAdmin(companyId) && isCompanyWritable(companyId) && isValidId(assetId);
+      }
+    }
+
+    // B. Licenses Registry (Master Admin manages; company members can read their own license)
+    match /licenses/{licenseId} {
+      allow get: if isValidId(licenseId) && (isMasterAdmin() || belongsToCompany(existing().companyId));
+      allow list: if isMasterAdmin();
+      allow create: if isMasterAdmin() && isValidId(licenseId) && isValidLicenseRecord(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isMasterAdmin() && isValidId(licenseId) && isValidLicenseRecord(incoming()) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isMasterAdmin() && isValidId(licenseId);
+    }
+
+    // C. License Key Point Lookup (exact-key get only for pre-auth device activation; list strictly denied)
+    match /licenseLookups/{normalizedKey} {
+      allow get: if isValidId(normalizedKey);
+      allow list: if false;
+      allow create: if isMasterAdmin() && isValidId(normalizedKey) && isValidLicenseLookup(incoming()) &&
+        incoming().normalizedKey == normalizedKey && incoming().updatedAt == request.time;
+      allow update: if isMasterAdmin() && isValidId(normalizedKey) && isValidLicenseLookup(incoming()) &&
+        incoming().normalizedKey == normalizedKey && incoming().updatedAt == request.time;
+      allow delete: if isMasterAdmin() && isValidId(normalizedKey);
+    }
+
+    // =========================================================================
+    // GLOBAL AUTH PROFILES & LEGACY DEFAULT-TENANT ERP COLLECTIONS
+    // =========================================================================
+
     // 1. Admins registry
     match /admins/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
@@ -712,16 +1099,34 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(userId);
     }
 
-    // 2. Users profile (PII isolated to owner or admin; role & approval self-escalation strictly blocked)
+    // 2. Users profile (PII isolated to owner, Master Admin, or Company Admin within same company)
     match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isSignedIn() && isValidId(userId) && (
+        request.auth.uid == userId ||
+        isMasterAdmin() ||
+        isAdmin() ||
+        (('companyId' in existing()) && isCompanyAdmin(existing().companyId))
+      );
+      allow list: if isMasterAdmin() || isAdmin() || (
+        userProfileExists() &&
+        userDoc().approvalStatus == 'approved' &&
+        userDoc().role in ['corporate_admin', 'admin'] &&
+        ('companyId' in userDoc()) &&
+        resource.data.companyId == userDoc().companyId
+      );
       allow create: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming()) &&
         incoming().uid == userId &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
+          isMasterAdmin() ||
+          (isAdmin() && incoming().role != 'master_admin') ||
+          (
+            ('companyId' in incoming()) &&
+            isCompanyAdmin(incoming().companyId) &&
+            isCompanyWritable(incoming().companyId) &&
+            incoming().role in ['staff', 'seller']
+          ) ||
           (
             request.auth.uid == userId &&
             incoming().role == 'seller' &&
@@ -736,7 +1141,16 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
+          isMasterAdmin() ||
+          (isAdmin() && incoming().role != 'master_admin' && existing().role != 'master_admin') ||
+          (
+            ('companyId' in existing()) &&
+            incoming().companyId == existing().companyId &&
+            isCompanyAdmin(existing().companyId) &&
+            isCompanyWritable(existing().companyId) &&
+            existing().role != 'master_admin' &&
+            incoming().role in ['corporate_admin', 'staff', 'seller']
+          ) ||
           (
             request.auth.uid == userId &&
             incoming().role == existing().role &&
@@ -744,90 +1158,63 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'updatedAt'])
           )
         );
-      allow delete: if isAdmin() && isValidId(userId);
+      allow delete: if isMasterAdmin() && isValidId(userId);
     }
 
-    // 3. Suppliers (Admin only)
+    // 3–26. Default-Tenant Root ERP Collections (backward-compatible)
     match /suppliers/{supplierId} {
       allow get: if isAdmin() && isValidId(supplierId);
       allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(supplierId) && isValidSupplier(incoming()) &&
-        incoming().createdAt == request.time;
-      allow update: if isAdmin() && isValidId(supplierId) && isValidSupplier(incoming()) &&
-        incoming().createdAt == existing().createdAt;
+      allow create: if isAdmin() && isValidId(supplierId) && isValidSupplier(incoming()) && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(supplierId) && isValidSupplier(incoming()) && incoming().createdAt == existing().createdAt;
       allow delete: if isAdmin() && isValidId(supplierId);
     }
 
-    // 4. Purchases & Inward Shipments (Admin only)
     match /shipments/{shipmentId} {
       allow get: if isAdmin() && isValidId(shipmentId);
       allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(shipmentId) && isValidShipment(incoming()) &&
-        incoming().createdAt == request.time;
-      allow update: if isAdmin() && isValidId(shipmentId) && isValidShipment(incoming()) &&
-        incoming().createdAt == existing().createdAt;
+      allow create: if isAdmin() && isValidId(shipmentId) && isValidShipment(incoming()) && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(shipmentId) && isValidShipment(incoming()) && incoming().createdAt == existing().createdAt;
       allow delete: if isAdmin() && isValidId(shipmentId);
     }
 
-    // 5. FIFO Stock Batches (Admin only)
     match /stockBatches/{batchId} {
       allow get: if isAdmin() && isValidId(batchId);
       allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(batchId) && isValidStockBatch(incoming()) &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(batchId) && isValidStockBatch(incoming()) &&
-        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isAdmin() && isValidId(batchId) && isValidStockBatch(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(batchId) && isValidStockBatch(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(batchId);
     }
 
-    // 6. Spoilage Logs (Admin only)
     match /spoilageLogs/{logId} {
       allow get: if isAdmin() && isValidId(logId);
       allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(logId) && isValidSpoilageLog(incoming()) &&
-        incoming().createdAt == request.time &&
-        existsAfter(/databases/$(database)/documents/stockBatches/$(incoming().batchId));
+      allow create: if isAdmin() && isValidId(logId) && isValidSpoilageLog(incoming()) && incoming().createdAt == request.time && existsAfter(/databases/$(database)/documents/stockBatches/$(incoming().batchId));
       allow update: if false;
       allow delete: if isAdmin() && isValidId(logId);
     }
 
-    // 7. Product Catalog & Rates (Non-PII catalog readable by Admin-approved users only; write Admin only)
     match /mandiRates/{gradeId} {
       allow get: if isApprovedUser() && isValidId(gradeId);
       allow list: if isAdmin() || (isApprovedUser() && resource.data.isActive == true);
-      allow create: if isAdmin() && isValidId(gradeId) && isValidMandiRate(incoming()) &&
-        incoming().gradeId == gradeId && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(gradeId) && isValidMandiRate(incoming()) &&
-        incoming().gradeId == existing().gradeId && incoming().updatedAt == request.time;
+      allow create: if isAdmin() && isValidId(gradeId) && isValidMandiRate(incoming()) && incoming().gradeId == gradeId && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(gradeId) && isValidMandiRate(incoming()) && incoming().gradeId == existing().gradeId && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(gradeId);
     }
 
-    // 8. Parties & Customers (PII isolated to Admin or approved linked Buyer)
     match /sellers/{sellerId} {
-      allow get: if isApprovedUser() && isValidId(sellerId) && (
-        isAdmin() || existing().linkedUid == request.auth.uid
-      );
-      allow list: if isApprovedUser() && (
-        isAdmin() || resource.data.linkedUid == request.auth.uid
-      );
-      allow create: if isAdmin() && isValidId(sellerId) && isValidSeller(incoming()) &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(sellerId) && isValidSeller(incoming()) &&
-        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow get: if isApprovedUser() && isValidId(sellerId) && (isAdmin() || existing().linkedUid == request.auth.uid);
+      allow list: if isApprovedUser() && (isAdmin() || resource.data.linkedUid == request.auth.uid);
+      allow create: if isAdmin() && isValidId(sellerId) && isValidSeller(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(sellerId) && isValidSeller(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(sellerId);
     }
 
-    // 9. Sales Bills & Portal Order Requests (Admin-approved users only)
     match /orders/{orderId} {
-      allow get: if isApprovedUser() && isValidId(orderId) && (
-        isAdmin() || existing().sellerUid == request.auth.uid
-      );
-      allow list: if isApprovedUser() && (
-        isAdmin() || resource.data.sellerUid == request.auth.uid
-      );
+      allow get: if isApprovedUser() && isValidId(orderId) && (isAdmin() || existing().sellerUid == request.auth.uid);
+      allow list: if isApprovedUser() && (isAdmin() || resource.data.sellerUid == request.auth.uid);
       allow create: if isApprovedUser() && isValidId(orderId) && isValidOrder(incoming()) &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time &&
         existsAfter(/databases/$(database)/documents/sellers/$(incoming().sellerId)) &&
         (
           isAdmin() ||
@@ -841,9 +1228,7 @@ service cloud.firestore {
           )
         );
       allow update: if isApprovedUser() && isValidId(orderId) && isValidOrder(incoming()) &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().sellerId == existing().sellerId &&
-        incoming().updatedAt == request.time &&
+        incoming().createdAt == existing().createdAt && incoming().sellerId == existing().sellerId && incoming().updatedAt == request.time &&
         (
           isAdmin() ||
           (
@@ -856,195 +1241,139 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(orderId);
     }
 
-    // 10. Khata Ledger Entries (Immutable for buyers; strictly Admin-written; Admin-approved read only)
     match /ledgerEntries/{entryId} {
-      allow get: if isApprovedUser() && isValidId(entryId) && (
-        isAdmin() || existing().sellerUid == request.auth.uid
-      );
-      allow list: if isApprovedUser() && (
-        isAdmin() || resource.data.sellerUid == request.auth.uid
-      );
-      allow create: if isAdmin() && isValidId(entryId) && isValidLedgerEntry(incoming()) &&
-        incoming().createdAt == request.time &&
-        existsAfter(/databases/$(database)/documents/sellers/$(incoming().sellerId));
+      allow get: if isApprovedUser() && isValidId(entryId) && (isAdmin() || existing().sellerUid == request.auth.uid);
+      allow list: if isApprovedUser() && (isAdmin() || resource.data.sellerUid == request.auth.uid);
+      allow create: if isAdmin() && isValidId(entryId) && isValidLedgerEntry(incoming()) && incoming().createdAt == request.time && existsAfter(/databases/$(database)/documents/sellers/$(incoming().sellerId));
       allow update: if false;
       allow delete: if isAdmin() && isValidId(entryId);
     }
 
-    // 11. Business Settings (Readable by Admin-approved users only)
     match /businessSettings/{settingId} {
       allow get: if isApprovedUser() && isValidId(settingId);
       allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(settingId) && isValidBusinessSettings(incoming()) &&
-        incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(settingId) && isValidBusinessSettings(incoming()) &&
-        incoming().updatedAt == request.time;
+      allow create: if isAdmin() && isValidId(settingId) && isValidBusinessSettings(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(settingId) && isValidBusinessSettings(incoming()) && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(settingId);
     }
 
-    // 12. Chart of Accounts / General Ledger (Admin only)
     match /glAccounts/{glId} {
       allow get: if isAdmin() && isValidId(glId);
       allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(glId) && isValidGLAccount(incoming()) &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(glId) && isValidGLAccount(incoming()) &&
-        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isAdmin() && isValidId(glId) && isValidGLAccount(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(glId) && isValidGLAccount(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(glId);
     }
 
-    // 13. Subledgers under GL Control Accounts (Admin only)
     match /subledgers/{subId} {
       allow get: if isAdmin() && isValidId(subId);
       allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(subId) && isValidSubledger(incoming()) &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time &&
-        existsAfter(/databases/$(database)/documents/glAccounts/$(incoming().glAccountId));
-      allow update: if isAdmin() && isValidId(subId) && isValidSubledger(incoming()) &&
-        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time &&
-        existsAfter(/databases/$(database)/documents/glAccounts/$(incoming().glAccountId));
+      allow create: if isAdmin() && isValidId(subId) && isValidSubledger(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time && existsAfter(/databases/$(database)/documents/glAccounts/$(incoming().glAccountId));
+      allow update: if isAdmin() && isValidId(subId) && isValidSubledger(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && existsAfter(/databases/$(database)/documents/glAccounts/$(incoming().glAccountId));
       allow delete: if isAdmin() && isValidId(subId);
     }
 
-    // 14. Double-Entry Accounting Vouchers & Day Book (Admin only; Dr == Cr enforced)
     match /vouchers/{voucherId} {
       allow get: if isAdmin() && isValidId(voucherId);
       allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(voucherId) && isValidVoucher(incoming()) &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(voucherId) && isValidVoucher(incoming()) &&
-        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isAdmin() && isValidId(voucherId) && isValidVoucher(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(voucherId) && isValidVoucher(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(voucherId);
     }
 
-    // 15. Daily Operating & Petty Cash Expenses (Admin only)
     match /expenses/{expenseId} {
       allow get: if isAdmin() && isValidId(expenseId);
       allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(expenseId) && isValidDailyExpense(incoming()) &&
-        incoming().createdAt == request.time &&
-        existsAfter(/databases/$(database)/documents/glAccounts/$(incoming().glAccountId));
+      allow create: if isAdmin() && isValidId(expenseId) && isValidDailyExpense(incoming()) && incoming().createdAt == request.time && existsAfter(/databases/$(database)/documents/glAccounts/$(incoming().glAccountId));
       allow update: if false;
       allow delete: if isAdmin() && isValidId(expenseId);
     }
 
-    // 16. Sales & Purchase Return Notes (Admin only)
     match /returnNotes/{noteId} {
       allow get: if isAdmin() && isValidId(noteId);
       allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(noteId) && isValidReturnNote(incoming()) &&
-        incoming().createdAt == request.time;
+      allow create: if isAdmin() && isValidId(noteId) && isValidReturnNote(incoming()) && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isAdmin() && isValidId(noteId);
     }
 
-    // 17. Staff Roster (Admin only — PII protected)
     match /staffMembers/{staffId} {
       allow get: if isAdmin() && isValidId(staffId);
       allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(staffId) && isValidStaffMember(incoming()) &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(staffId) && isValidStaffMember(incoming()) &&
-        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isAdmin() && isValidId(staffId) && isValidStaffMember(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(staffId) && isValidStaffMember(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(staffId);
     }
 
-    // 18. Monthly Staff Attendance & Payroll Entries (Admin only)
     match /payrollEntries/{entryId} {
       allow get: if isAdmin() && isValidId(entryId);
       allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(entryId) && isValidPayrollEntry(incoming()) &&
-        incoming().createdAt == request.time &&
-        existsAfter(/databases/$(database)/documents/staffMembers/$(incoming().staffId));
-      allow update: if isAdmin() && isValidId(entryId) && isValidPayrollEntry(incoming()) &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().staffId == existing().staffId;
+      allow create: if isAdmin() && isValidId(entryId) && isValidPayrollEntry(incoming()) && incoming().createdAt == request.time && existsAfter(/databases/$(database)/documents/staffMembers/$(incoming().staffId));
+      allow update: if isAdmin() && isValidId(entryId) && isValidPayrollEntry(incoming()) && incoming().createdAt == existing().createdAt && incoming().staffId == existing().staffId;
       allow delete: if isAdmin() && isValidId(entryId);
     }
 
-    // 19. Immutable Append-Only Audit Trail (Admin read & create; update/delete permanently blocked)
     match /auditLogs/{logId} {
       allow get: if isAdmin() && isValidId(logId);
       allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(logId) && isValidAuditLog(incoming()) &&
-        incoming().createdAt == request.time;
+      allow create: if isAdmin() && isValidId(logId) && isValidAuditLog(incoming()) && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if false;
     }
 
-    // 20. Fiscal Years & Accounting Period Lock (Admin only)
     match /fiscalYears/{fyId} {
       allow get: if isAdmin() && isValidId(fyId);
       allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(fyId) && isValidFiscalYear(incoming()) &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(fyId) && isValidFiscalYear(incoming()) &&
-        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isAdmin() && isValidId(fyId) && isValidFiscalYear(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(fyId) && isValidFiscalYear(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(fyId);
     }
 
-    // 21. Backup Snapshot Registry (Admin only; immutable snapshots)
     match /backupSnapshots/{snapId} {
       allow get: if isAdmin() && isValidId(snapId);
       allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(snapId) && isValidBackupSnapshot(incoming()) &&
-        incoming().createdAt == request.time;
+      allow create: if isAdmin() && isValidId(snapId) && isValidBackupSnapshot(incoming()) && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isAdmin() && isValidId(snapId);
     }
 
-    // 22. Sales Quotations & Purchase Orders (Admin only)
     match /quotations/{quoteId} {
       allow get: if isAdmin() && isValidId(quoteId);
       allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(quoteId) && isValidQuotation(incoming()) &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(quoteId) && isValidQuotation(incoming()) &&
-        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isAdmin() && isValidId(quoteId) && isValidQuotation(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(quoteId) && isValidQuotation(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(quoteId);
     }
 
-    // 23. Cheque & PDC Register (Admin only)
     match /cheques/{chequeId} {
       allow get: if isAdmin() && isValidId(chequeId);
       allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(chequeId) && isValidChequeRecord(incoming()) &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(chequeId) && isValidChequeRecord(incoming()) &&
-        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isAdmin() && isValidId(chequeId) && isValidChequeRecord(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(chequeId) && isValidChequeRecord(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(chequeId);
     }
 
-    // 24. Multi-Godowns & Branch Stores (Admin only)
     match /warehouses/{warehouseId} {
       allow get: if isAdmin() && isValidId(warehouseId);
       allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(warehouseId) && isValidWarehouseLocation(incoming()) &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(warehouseId) && isValidWarehouseLocation(incoming()) &&
-        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isAdmin() && isValidId(warehouseId) && isValidWarehouseLocation(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(warehouseId) && isValidWarehouseLocation(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(warehouseId);
     }
 
-    // 25. Inter-Godown Stock Transfers (Admin only)
     match /stockTransfers/{transferId} {
       allow get: if isAdmin() && isValidId(transferId);
       allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(transferId) && isValidStockTransfer(incoming()) &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(transferId) && isValidStockTransfer(incoming()) &&
-        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isAdmin() && isValidId(transferId) && isValidStockTransfer(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(transferId) && isValidStockTransfer(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(transferId);
     }
 
-    // 26. Fixed Assets & Depreciation Register (Admin only)
     match /fixedAssets/{assetId} {
       allow get: if isAdmin() && isValidId(assetId);
       allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(assetId) && isValidFixedAsset(incoming()) &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(assetId) && isValidFixedAsset(incoming()) &&
-        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isAdmin() && isValidId(assetId) && isValidFixedAsset(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(assetId) && isValidFixedAsset(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(assetId);
     }
   }

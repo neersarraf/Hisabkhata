@@ -102,9 +102,22 @@ import {
   normalizeLoginIdentifier,
   validateRegistrationInput,
 } from '../utils/authLogic';
+import {
+  checkCompanyUserSeatLimit,
+  isCompanyAdminRole,
+  type UserSeatCheckResult,
+} from '../utils/tenantLogic';
+import { usePlatformTenant } from './PlatformTenantContext';
 import { handleFirestoreError, OperationType } from '../utils/firestoreError';
+import type { ClientCompany, LicenseAccessState, LicenseRecord } from '../types';
 
-const DEMO_STORAGE_KEY = 'vyaparkhata_clean_workspace_v5';
+const DEMO_STORAGE_KEY_PREFIX = 'vyaparkhata_clean_workspace_v5';
+
+function getDemoStorageKey(companyId: string): string {
+  return companyId && companyId !== 'default'
+    ? `${DEMO_STORAGE_KEY_PREFIX}_${companyId}`
+    : DEMO_STORAGE_KEY_PREFIX;
+}
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -402,6 +415,20 @@ interface MandiStoreContextValue {
   resetDemoData: () => void;
   clearAllWorkspaceData: () => Promise<void>;
   seedCloudWithSampleData: () => Promise<void>;
+  // Multi-Tenant Company, License & Read-Only Mode state
+  activeCompanyId: string;
+  activeCompany: ClientCompany | null;
+  activeLicense: LicenseRecord | null;
+  licenseAccess: LicenseAccessState;
+  isReadOnlyMode: boolean;
+  seatStatus: UserSeatCheckResult;
+  createCompanyStaffUser: (payload: {
+    displayName: string;
+    identifier: string;
+    password: string;
+    phone?: string;
+    role: 'staff' | 'seller';
+  }) => Promise<void>;
   toast: ToastMessage | null;
   showToast: (text: string, tone?: ToastMessage['tone']) => void;
   // Collections (26 Total Enterprise Tables)
@@ -482,10 +509,10 @@ interface MandiStoreContextValue {
 
 const MandiStoreContext = createContext<MandiStoreContextValue | null>(null);
 
-function loadDemoFromStorage(): SeedDataset {
+function loadDemoFromStorage(companyId = 'default'): SeedDataset {
   const fresh = createEmptyWorkspaceDataset();
   try {
-    const raw = window.localStorage.getItem(DEMO_STORAGE_KEY);
+    const raw = window.localStorage.getItem(getDemoStorageKey(companyId));
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<SeedDataset>;
       if (parsed && Array.isArray(parsed.sellers) && Array.isArray(parsed.mandiRates)) {
@@ -528,6 +555,35 @@ function loadDemoFromStorage(): SeedDataset {
 }
 
 export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const {
+    activatedDeviceCompany,
+    activeTenantCompanyId,
+    setActiveTenantCompanyId,
+    activeCompany,
+    activeLicense,
+    licenseAccess,
+    provisionCompanyUser,
+    verifyLocalProvisionedLogin,
+    localAccounts,
+  } = usePlatformTenant();
+
+  const companyIdRef = useRef<string>(activeTenantCompanyId || 'default');
+  companyIdRef.current = activeTenantCompanyId || 'default';
+
+  const tCol = useCallback((colName: string) => {
+    const cid = companyIdRef.current;
+    return cid && cid !== 'default'
+      ? collection(db, 'companies', cid, colName)
+      : collection(db, colName);
+  }, []);
+
+  const tDoc = useCallback((colName: string, docId: string) => {
+    const cid = companyIdRef.current;
+    return cid && cid !== 'default'
+      ? doc(db, 'companies', cid, colName, docId)
+      : doc(db, colName, docId);
+  }, []);
+
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [mode, setMode] = useState<'gate' | 'cloud' | 'demo'>(() => {
@@ -548,8 +604,9 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       username: 'admin',
       displayName: 'Primary Admin',
       email: 'admin@vyaparkhata.local',
-      role: 'admin',
+      role: 'corporate_admin',
       approvalStatus: 'approved',
+      companyId: 'default',
       approvedBy: 'System Bootstrap',
       approvedAt: '2026-01-01T00:00:00.000Z',
     },
@@ -642,11 +699,12 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         stockTransfers,
         fixedAssets,
       };
-      window.localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(snapshot));
+      window.localStorage.setItem(getDemoStorageKey(activeTenantCompanyId), JSON.stringify(snapshot));
     } catch {
       // ignore storage quota
     }
   }, [
+    activeTenantCompanyId,
     mode,
     settings,
     suppliers,
@@ -707,8 +765,12 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
           if (userSnap.exists()) {
             const uData = userSnap.data() as Partial<UserProfile>;
-            if (uData.role === 'admin' || isBootstrappedAdmin) {
-              resolvedRole = 'admin';
+            if (isBootstrappedAdmin || uData.role === 'master_admin') {
+              resolvedRole = 'master_admin';
+            } else if (uData.role === 'corporate_admin' || uData.role === 'admin') {
+              resolvedRole = uData.role;
+            } else if (uData.role === 'staff') {
+              resolvedRole = 'staff';
             }
             if (isBootstrappedAdmin) {
               resolvedApproval = 'approved';
@@ -719,11 +781,13 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             ) {
               resolvedApproval = uData.approvalStatus;
             } else {
-              // Legacy profile without approvalStatus field
-              resolvedApproval = resolvedRole === 'admin' ? 'approved' : 'pending';
+              resolvedApproval = isCompanyAdminRole(resolvedRole) ? 'approved' : 'pending';
             }
             if (typeof uData.sellerId === 'string') {
               linkedSellerId = uData.sellerId;
+            }
+            if (typeof uData.companyId === 'string' && uData.companyId.trim()) {
+              setActiveTenantCompanyId(uData.companyId.trim());
             }
             setCurrentUserProfile({
               uid: user.uid,
@@ -733,12 +797,15 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               phone: uData.phone || '',
               role: resolvedRole,
               approvalStatus: resolvedApproval,
+              companyId: uData.companyId || activatedDeviceCompany?.companyId || 'default',
+              companyName: uData.companyName || activatedDeviceCompany?.companyName || '',
               requestedNote: uData.requestedNote || '',
               approvedBy: uData.approvedBy || '',
               approvedAt: uData.approvedAt || '',
               sellerId: linkedSellerId,
             });
           } else {
+            const boundCompanyId = activatedDeviceCompany?.companyId || 'default';
             const profilePayload: Omit<UserProfile, 'createdAt' | 'updatedAt'> = {
               uid: user.uid,
               username: (pendingMeta?.username || extractDisplayUsername(user.email)).slice(0, 48),
@@ -750,8 +817,10 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               ).slice(0, 120),
               email: (user.email || 'user@vyaparkhata.local').slice(0, 200),
               phone: (pendingMeta?.phone || '').slice(0, 24),
-              role: resolvedRole,
+              role: isBootstrappedAdmin ? 'master_admin' : resolvedRole,
               approvalStatus: resolvedApproval,
+              companyId: boundCompanyId,
+              companyName: activatedDeviceCompany?.companyName || '',
               requestedNote: (pendingMeta?.requestedNote || '').slice(0, 240),
               approvedBy: isBootstrappedAdmin ? 'System Bootstrap' : '',
               approvedAt: isBootstrappedAdmin ? new Date().toISOString() : '',
@@ -770,7 +839,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
           setRole(resolvedRole);
           setApprovalStatus(resolvedApproval);
-          setPortalView(resolvedRole === 'admin' ? 'admin' : 'seller');
+          setPortalView(resolvedRole === 'seller' ? 'seller' : 'admin');
           if (linkedSellerId) {
             setActiveSellerId(linkedSellerId);
           }
@@ -785,7 +854,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       setAuthReady(true);
     });
     return unsub;
-  }, []);
+  }, [activatedDeviceCompany?.companyId, activatedDeviceCompany?.companyName, setActiveTenantCompanyId]);
 
   // Watch own user profile in Cloud mode so Admin approval unlocks access immediately
   useEffect(() => {
@@ -799,8 +868,14 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       (snap) => {
         if (!snap.exists()) return;
         const uData = snap.data() as Partial<UserProfile>;
-        const nextRole: UserRole =
-          isBootstrappedAdmin || uData.role === 'admin' ? 'admin' : 'seller';
+        const nextRole: UserRole = isBootstrappedAdmin
+          ? 'master_admin'
+          : uData.role === 'master_admin' ||
+              uData.role === 'corporate_admin' ||
+              uData.role === 'admin' ||
+              uData.role === 'staff'
+            ? uData.role
+            : 'seller';
         const nextApproval: ApprovalStatus = isBootstrappedAdmin
           ? 'approved'
           : uData.approvalStatus === 'approved' || uData.approvalStatus === 'rejected'
@@ -808,7 +883,10 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             : 'pending';
         setRole(nextRole);
         setApprovalStatus(nextApproval);
-        setPortalView(nextRole === 'admin' ? 'admin' : 'seller');
+        setPortalView(nextRole === 'seller' ? 'seller' : 'admin');
+        if (typeof uData.companyId === 'string' && uData.companyId.trim()) {
+          setActiveTenantCompanyId(uData.companyId.trim());
+        }
         if (typeof uData.sellerId === 'string' && uData.sellerId) {
           setActiveSellerId(uData.sellerId);
         }
@@ -820,6 +898,8 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           phone: uData.phone || '',
           role: nextRole,
           approvalStatus: nextApproval,
+          companyId: uData.companyId || activatedDeviceCompany?.companyId || 'default',
+          companyName: uData.companyName || activatedDeviceCompany?.companyName || '',
           requestedNote: uData.requestedNote || '',
           approvedBy: uData.approvedBy || '',
           approvedAt: uData.approvedAt || '',
@@ -831,7 +911,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
     );
     return unsub;
-  }, [authReady, firebaseUser, mode]);
+  }, [activatedDeviceCompany?.companyId, activatedDeviceCompany?.companyName, authReady, firebaseUser, mode, setActiveTenantCompanyId]);
 
   // Attach live Firestore listeners ONLY when authenticated, approved, and role is resolved in cloud mode
   useEffect(() => {
@@ -839,11 +919,11 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
     const unsubscribers: (() => void)[] = [];
     const uid = firebaseUser.uid;
-    const isAdminUser = role === 'admin';
+    const isAdminUser = role !== 'seller';
 
     const mandiRatesQuery = isAdminUser
-      ? query(collection(db, 'mandiRates'), limit(100))
-      : query(collection(db, 'mandiRates'), where('isActive', '==', true), limit(100));
+      ? query(tCol('mandiRates'), limit(100))
+      : query(tCol('mandiRates'), where('isActive', '==', true), limit(100));
 
     unsubscribers.push(
       onSnapshot(
@@ -858,7 +938,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
     unsubscribers.push(
       onSnapshot(
-        doc(db, 'businessSettings', 'primary'),
+        tDoc('businessSettings', 'primary'),
         (snap) => {
           if (snap.exists()) {
             setSettings({ id: snap.id, ...(snap.data() as Omit<BusinessSettings, 'id'>) });
@@ -871,14 +951,14 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     if (isAdminUser) {
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'suppliers'), limit(100)),
+          query(tCol('suppliers'), limit(100)),
           (snap) => setSuppliers(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Supplier, 'id'>) }))),
           (err) => handleFirestoreError(err, OperationType.LIST, 'suppliers')
         )
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'shipments'), limit(120)),
+          query(tCol('shipments'), limit(120)),
           (snap) => {
             const rows = snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<Shipment, 'id'>) }))
@@ -890,7 +970,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'stockBatches'), limit(120)),
+          query(tCol('stockBatches'), limit(120)),
           (snap) => {
             const rows = snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<StockBatch, 'id'>) }))
@@ -902,14 +982,14 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'spoilageLogs'), limit(80)),
+          query(tCol('spoilageLogs'), limit(80)),
           (snap) => setSpoilageLogs(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SpoilageLog, 'id'>) }))),
           (err) => handleFirestoreError(err, OperationType.LIST, 'spoilageLogs')
         )
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'sellers'), limit(120)),
+          query(tCol('sellers'), limit(120)),
           (snap) => {
             const rows = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Seller, 'id'>) }));
             setSellers(rows);
@@ -922,7 +1002,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'orders'), limit(150)),
+          query(tCol('orders'), limit(150)),
           (snap) => {
             const rows = snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<Order, 'id'>) }))
@@ -934,7 +1014,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'ledgerEntries'), limit(150)),
+          query(tCol('ledgerEntries'), limit(150)),
           (snap) => {
             const rows = snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<LedgerEntry, 'id'>) }))
@@ -946,7 +1026,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'glAccounts'), limit(120)),
+          query(tCol('glAccounts'), limit(120)),
           (snap) => {
             const rows = snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<GLAccount, 'id'>) }))
@@ -958,7 +1038,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'subledgers'), limit(150)),
+          query(tCol('subledgers'), limit(150)),
           (snap) => {
             const rows = snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<Subledger, 'id'>) }))
@@ -970,7 +1050,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'vouchers'), limit(200)),
+          query(tCol('vouchers'), limit(200)),
           (snap) => {
             const rows = snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<Voucher, 'id'>) }))
@@ -985,7 +1065,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'expenses'), limit(150)),
+          query(tCol('expenses'), limit(150)),
           (snap) => {
             const rows = snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<DailyExpense, 'id'>) }))
@@ -997,7 +1077,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'returnNotes'), limit(120)),
+          query(tCol('returnNotes'), limit(120)),
           (snap) => {
             const rows = snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<ReturnNote, 'id'>) }))
@@ -1009,7 +1089,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'staffMembers'), limit(100)),
+          query(tCol('staffMembers'), limit(100)),
           (snap) => {
             const rows = snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<StaffMember, 'id'>) }))
@@ -1021,7 +1101,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'payrollEntries'), limit(150)),
+          query(tCol('payrollEntries'), limit(150)),
           (snap) => {
             const rows = snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<PayrollEntry, 'id'>) }))
@@ -1033,7 +1113,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'auditLogs'), limit(150)),
+          query(tCol('auditLogs'), limit(150)),
           (snap) => {
             const rows = snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLogEntry, 'id'>) }))
@@ -1045,7 +1125,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'fiscalYears'), limit(40)),
+          query(tCol('fiscalYears'), limit(40)),
           (snap) => {
             const rows = snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<FiscalYearRecord, 'id'>) }))
@@ -1057,7 +1137,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'backupSnapshots'), limit(50)),
+          query(tCol('backupSnapshots'), limit(50)),
           (snap) => {
             const rows = snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<BackupSnapshot, 'id'>) }))
@@ -1069,7 +1149,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'quotations'), limit(120)),
+          query(tCol('quotations'), limit(120)),
           (snap) => {
             const rows = snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<QuotationRecord, 'id'>) }))
@@ -1081,7 +1161,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'cheques'), limit(150)),
+          query(tCol('cheques'), limit(150)),
           (snap) => {
             const rows = snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<ChequeRecord, 'id'>) }))
@@ -1093,7 +1173,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'warehouses'), limit(60)),
+          query(tCol('warehouses'), limit(60)),
           (snap) => {
             const rows = snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<WarehouseLocation, 'id'>) }))
@@ -1105,7 +1185,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'stockTransfers'), limit(120)),
+          query(tCol('stockTransfers'), limit(120)),
           (snap) => {
             const rows = snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<StockTransfer, 'id'>) }))
@@ -1117,7 +1197,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'fixedAssets'), limit(100)),
+          query(tCol('fixedAssets'), limit(100)),
           (snap) => {
             const rows = snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<FixedAsset, 'id'>) }))
@@ -1129,21 +1209,32 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'users'), limit(150)),
+          activeTenantCompanyId && activeTenantCompanyId !== 'default'
+            ? query(collection(db, 'users'), where('companyId', '==', activeTenantCompanyId), limit(150))
+            : query(collection(db, 'users'), limit(150)),
           (snap) => {
             const rows = snap.docs.map((d) => {
               const data = d.data() as Partial<UserProfile>;
+              const normalizedRole: UserRole =
+                data.role === 'master_admin' ||
+                data.role === 'corporate_admin' ||
+                data.role === 'admin' ||
+                data.role === 'staff'
+                  ? data.role
+                  : 'seller';
               return {
                 uid: data.uid || d.id,
                 username: data.username || extractDisplayUsername(data.email),
                 displayName: data.displayName || 'User',
                 email: data.email || '',
                 phone: data.phone || '',
-                role: data.role === 'admin' ? 'admin' : 'seller',
+                role: normalizedRole,
+                companyId: data.companyId || 'default',
+                companyName: data.companyName || '',
                 approvalStatus:
                   data.approvalStatus === 'approved' || data.approvalStatus === 'rejected'
                     ? data.approvalStatus
-                    : data.role === 'admin'
+                    : isCompanyAdminRole(normalizedRole)
                       ? 'approved'
                       : 'pending',
                 requestedNote: data.requestedNote || '',
@@ -1162,7 +1253,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } else {
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'sellers'), where('linkedUid', '==', uid), limit(10)),
+          query(tCol('sellers'), where('linkedUid', '==', uid), limit(10)),
           (snap) => {
             const rows = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Seller, 'id'>) }));
             setSellers(rows);
@@ -1173,7 +1264,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'orders'), where('sellerUid', '==', uid), limit(50)),
+          query(tCol('orders'), where('sellerUid', '==', uid), limit(50)),
           (snap) => {
             const rows = snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<Order, 'id'>) }))
@@ -1185,7 +1276,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'ledgerEntries'), where('sellerUid', '==', uid), limit(50)),
+          query(tCol('ledgerEntries'), where('sellerUid', '==', uid), limit(50)),
           (snap) => {
             const rows = snap.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<LedgerEntry, 'id'>) }))
@@ -1200,7 +1291,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     return () => {
       unsubscribers.forEach((fn) => fn());
     };
-  }, [authReady, loadingData, mode, firebaseUser, role, approvalStatus]);
+  }, [activeTenantCompanyId, authReady, loadingData, mode, firebaseUser, role, approvalStatus, tCol, tDoc]);
 
   const signInWithGoogle = useCallback(async () => {
     try {
@@ -1221,6 +1312,60 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       if (!password) {
         throw new Error('Please enter your password.');
       }
+
+      // 1. Check locally provisioned Corporate Admin / Staff accounts (created via Master Admin Local Console)
+      const localMatch = await verifyLocalProvisionedLogin(
+        identifier,
+        password,
+        activatedDeviceCompany?.companyId
+      );
+      if (localMatch) {
+        setActiveTenantCompanyId(localMatch.companyId);
+        const tenantData = loadDemoFromStorage(localMatch.companyId);
+        setSettings(tenantData.settings);
+        setSuppliers(tenantData.suppliers);
+        setShipments(tenantData.shipments);
+        setStockBatches(tenantData.stockBatches);
+        setSpoilageLogs(tenantData.spoilageLogs);
+        setMandiRates(tenantData.mandiRates);
+        setSellers(tenantData.sellers);
+        setOrders(tenantData.orders);
+        setLedgerEntries(tenantData.ledgerEntries);
+        setGlAccounts(tenantData.glAccounts);
+        setSubledgers(tenantData.subledgers);
+        setVouchers(tenantData.vouchers);
+        setExpenses(tenantData.expenses);
+        setReturnNotes(tenantData.returnNotes);
+        setStaffMembers(tenantData.staffMembers);
+        setPayrollEntries(tenantData.payrollEntries);
+        setAuditLogs(tenantData.auditLogs);
+        setFiscalYears(tenantData.fiscalYears);
+        setBackupSnapshots(tenantData.backupSnapshots);
+        setQuotations(tenantData.quotations);
+        setCheques(tenantData.cheques);
+        setWarehouses(tenantData.warehouses);
+        setStockTransfers(tenantData.stockTransfers);
+        setFixedAssets(tenantData.fixedAssets);
+        setRole(localMatch.role);
+        setApprovalStatus('approved');
+        setCurrentUserProfile({
+          uid: localMatch.uid,
+          username: localMatch.username,
+          displayName: localMatch.displayName,
+          email: localMatch.email,
+          phone: localMatch.phone || '',
+          role: localMatch.role,
+          approvalStatus: 'approved',
+          companyId: localMatch.companyId,
+          companyName: localMatch.companyName,
+        });
+        setPortalView(localMatch.role === 'seller' ? 'seller' : 'admin');
+        setMode('demo');
+        showToast(`Signed in to ${localMatch.companyName} as ${localMatch.displayName}`);
+        return;
+      }
+
+      // 2. Authenticate against Firebase Cloud Auth
       try {
         await signInWithEmailAndPassword(auth, normalized.email, password);
         showToast(`Signed in as ${normalized.username}`);
@@ -1228,7 +1373,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         throw new Error(mapFirebaseAuthError(err));
       }
     },
-    [showToast]
+    [activatedDeviceCompany?.companyId, setActiveTenantCompanyId, showToast, verifyLocalProvisionedLogin]
   );
 
   const registerNewUser = useCallback(
@@ -1362,12 +1507,12 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setActiveSellerId('');
     setActiveBusinessUnit('all');
     try {
-      window.localStorage.removeItem(DEMO_STORAGE_KEY);
+      window.localStorage.removeItem(getDemoStorageKey(activeTenantCompanyId));
     } catch {
       // ignore
     }
     showToast('All entries cleared — workspace reset to zero.');
-  }, [showToast]);
+  }, [activeTenantCompanyId, showToast]);
 
   const clearAllWorkspaceData = useCallback(async () => {
     if (mode !== 'cloud') {
@@ -1406,7 +1551,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     try {
       const refsToDelete: ReturnType<typeof doc>[] = [];
       for (const colName of collectionsToWipe) {
-        const snap = await getDocs(collection(db, colName));
+        const snap = await getDocs(tCol(colName));
         snap.docs.forEach((d) => {
           refsToDelete.push(d.ref);
         });
@@ -1423,11 +1568,11 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const nowTs = serverTimestamp();
       for (const gl of clean.glAccounts) {
         const { id, ...rest } = gl;
-        glBatch.set(doc(db, 'glAccounts', id), stripUndefined({ ...rest, createdAt: nowTs, updatedAt: nowTs }));
+        glBatch.set(tDoc('glAccounts', id), stripUndefined({ ...rest, createdAt: nowTs, updatedAt: nowTs }));
       }
       const auditId = generateDocId('aud');
       glBatch.set(
-        doc(db, 'auditLogs', auditId),
+        tDoc('auditLogs', auditId),
         stripUndefined({
           actorEmail: (firebaseUser?.email || BOOTSTRAPPED_USERNAME_ADMIN_EMAIL).slice(0, 200),
           module: 'Workspace',
@@ -1456,7 +1601,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const nowTs = serverTimestamp();
 
       batch.set(
-        doc(db, 'businessSettings', 'primary'),
+        tDoc('businessSettings', 'primary'),
         stripUndefined({
           firmName: clean.settings.firmName,
           panVatNo: clean.settings.panVatNo,
@@ -1474,7 +1619,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
       for (const gl of clean.glAccounts) {
         const { id, ...rest } = gl;
-        batch.set(doc(db, 'glAccounts', id), stripUndefined({ ...rest, createdAt: nowTs, updatedAt: nowTs }));
+        batch.set(tDoc('glAccounts', id), stripUndefined({ ...rest, createdAt: nowTs, updatedAt: nowTs }));
       }
 
       await batch.commit();
@@ -1496,7 +1641,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return;
       }
       try {
-        await setDoc(doc(db, 'suppliers', id), stripUndefined({ ...payload, createdAt: serverTimestamp() }));
+        await setDoc(tDoc('suppliers', id), stripUndefined({ ...payload, createdAt: serverTimestamp() }));
         showToast(`Supplier "${payload.name}" saved to cloud.`);
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `suppliers/${id}`);
@@ -1617,21 +1762,21 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const nowTs = serverTimestamp();
         const { id: _sId, ...shipmentData } = newShipment;
         const { id: _bId, ...batchData } = newBatch;
-        batch.set(doc(db, 'shipments', shipmentId), stripUndefined({ ...shipmentData, createdAt: nowTs }));
+        batch.set(tDoc('shipments', shipmentId), stripUndefined({ ...shipmentData, createdAt: nowTs }));
         batch.set(
-          doc(db, 'stockBatches', batchId),
+          tDoc('stockBatches', batchId),
           stripUndefined({ ...batchData, createdAt: nowTs, updatedAt: nowTs })
         );
         if (rateObj) {
           const nextAvail = (rateObj.availableBoras || 0) + payload.boras;
-          batch.update(doc(db, 'mandiRates', rateObj.gradeId), {
+          batch.update(tDoc('mandiRates', rateObj.gradeId), {
             availableBoras: nextAvail,
             updatedAt: nowTs,
           });
         }
         if (autoVoucher) {
           const { id: vId, ...vData } = autoVoucher;
-          batch.set(doc(db, 'vouchers', vId), stripUndefined({ ...vData, createdAt: nowTs, updatedAt: nowTs }));
+          batch.set(tDoc('vouchers', vId), stripUndefined({ ...vData, createdAt: nowTs, updatedAt: nowTs }));
         }
         await batch.commit();
         showToast(`Purchase ${batchCode} logged & GL Voucher auto-posted.`);
@@ -1697,14 +1842,14 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       try {
         const batch = writeBatch(db);
         const nowTs = serverTimestamp();
-        batch.update(doc(db, 'shipments', shipmentId), {
+        batch.update(tDoc('shipments', shipmentId), {
           paidAmount: nextPaid,
           dueAmount: nextDue,
           paymentStatus: nextStatus,
         });
         if (autoVoucher) {
           const { id: vId, ...vData } = autoVoucher;
-          batch.set(doc(db, 'vouchers', vId), stripUndefined({ ...vData, createdAt: nowTs, updatedAt: nowTs }));
+          batch.set(tDoc('vouchers', vId), stripUndefined({ ...vData, createdAt: nowTs, updatedAt: nowTs }));
         }
         await batch.commit();
         showToast(`Supplier payment Rs. ${cleanAmt.toLocaleString('en-IN')} synced & GL posted.`);
@@ -1756,16 +1901,16 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const batch = writeBatch(db);
         const nowTs = serverTimestamp();
         const { id: _lid, ...logData } = logRecord;
-        batch.update(doc(db, 'stockBatches', batchId), {
+        batch.update(tDoc('stockBatches', batchId), {
           remainingBoras: newRemaining,
           spoiledBoras: newSpoiled,
           status: newStatus,
           updatedAt: nowTs,
         });
-        batch.set(doc(db, 'spoilageLogs', logId), stripUndefined({ ...logData, createdAt: nowTs }));
+        batch.set(tDoc('spoilageLogs', logId), stripUndefined({ ...logData, createdAt: nowTs }));
         const rateObj = mandiRates.find((r) => r.gradeId === target.gradeId);
         if (rateObj) {
-          batch.update(doc(db, 'mandiRates', rateObj.gradeId), {
+          batch.update(tDoc('mandiRates', rateObj.gradeId), {
             availableBoras: Math.max(0, (rateObj.availableBoras || 0) - clampedLoss),
             updatedAt: nowTs,
           });
@@ -1797,7 +1942,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
 
       try {
-        await updateDoc(doc(db, 'mandiRates', gradeId), {
+        await updateDoc(tDoc('mandiRates', gradeId), {
           ratePerBora: cleanRate,
           ratePerGoti,
           isActive,
@@ -1880,11 +2025,11 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const batch = writeBatch(db);
         const nowTs = serverTimestamp();
         const { id: _rateDocId, ...rateData } = newItem;
-        batch.set(doc(db, 'mandiRates', gradeId), stripUndefined({ ...rateData, updatedAt: nowTs }));
+        batch.set(tDoc('mandiRates', gradeId), stripUndefined({ ...rateData, updatedAt: nowTs }));
         if (openingBatch) {
           const { id: batchDocId, ...batchData } = openingBatch;
           batch.set(
-            doc(db, 'stockBatches', batchDocId),
+            tDoc('stockBatches', batchDocId),
             stripUndefined({ ...batchData, createdAt: nowTs, updatedAt: nowTs })
           );
         }
@@ -2067,10 +2212,10 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const batch = writeBatch(db);
         const nowTs = serverTimestamp();
         const { id: _oid, ...orderData } = newOrder;
-        batch.set(doc(db, 'orders', orderId), stripUndefined({ ...orderData, createdAt: nowTs, updatedAt: nowTs }));
+        batch.set(tDoc('orders', orderId), stripUndefined({ ...orderData, createdAt: nowTs, updatedAt: nowTs }));
 
         for (const [bId, upd] of allBatchUpdates.entries()) {
-          batch.update(doc(db, 'stockBatches', bId), {
+          batch.update(tDoc('stockBatches', bId), {
             remainingBoras: upd.newRemaining,
             status: upd.newStatus,
             updatedAt: nowTs,
@@ -2080,14 +2225,14 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         for (const [gId, decQty] of deductedByGrade.entries()) {
           const rObj = mandiRates.find((r) => r.gradeId === gId);
           if (rObj) {
-            batch.update(doc(db, 'mandiRates', gId), {
+            batch.update(tDoc('mandiRates', gId), {
               availableBoras: Math.max(0, (rObj.availableBoras || 0) - decQty),
               updatedAt: nowTs,
             });
           }
         }
 
-        batch.update(doc(db, 'sellers', seller.id), {
+        batch.update(tDoc('sellers', seller.id), {
           currentUdhaar: nextUdhaar,
           totalPurchases: nextPurchases,
           lastActivityDate: today,
@@ -2097,11 +2242,11 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
         if (newLedgerEntry) {
           const { id: _lid, ...ledData } = newLedgerEntry;
-          batch.set(doc(db, 'ledgerEntries', ledgerId), stripUndefined({ ...ledData, createdAt: nowTs }));
+          batch.set(tDoc('ledgerEntries', ledgerId), stripUndefined({ ...ledData, createdAt: nowTs }));
         }
         if (autoVoucher) {
           const { id: vId, ...vData } = autoVoucher;
-          batch.set(doc(db, 'vouchers', vId), stripUndefined({ ...vData, createdAt: nowTs, updatedAt: nowTs }));
+          batch.set(tDoc('vouchers', vId), stripUndefined({ ...vData, createdAt: nowTs, updatedAt: nowTs }));
         }
 
         await batch.commit();
@@ -2210,7 +2355,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       try {
         const batch = writeBatch(db);
         const nowTs = serverTimestamp();
-        batch.update(doc(db, 'orders', orderId), stripUndefined({
+        batch.update(tDoc('orders', orderId), stripUndefined({
           nagadPaid: split.nagadPaid,
           udhaarAdded: split.udhaarAdded,
           estimatedCost: fifo.estimatedCost,
@@ -2221,19 +2366,19 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           updatedAt: nowTs,
         }));
         for (const ded of fifo.deductions) {
-          batch.update(doc(db, 'stockBatches', ded.batchId), {
+          batch.update(tDoc('stockBatches', ded.batchId), {
             remainingBoras: ded.newRemaining,
             status: ded.newStatus,
             updatedAt: nowTs,
           });
         }
         if (rateObj) {
-          batch.update(doc(db, 'mandiRates', rateObj.gradeId), {
+          batch.update(tDoc('mandiRates', rateObj.gradeId), {
             availableBoras: Math.max(0, (rateObj.availableBoras || 0) - fifo.allocatedBoras),
             updatedAt: nowTs,
           });
         }
-        batch.update(doc(db, 'sellers', seller.id), {
+        batch.update(tDoc('sellers', seller.id), {
           currentUdhaar: nextUdhaar,
           totalPurchases: nextPurchases,
           lastActivityDate: today,
@@ -2242,11 +2387,11 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         });
         if (newLedgerEntry) {
           const { id: _lid, ...ledData } = newLedgerEntry;
-          batch.set(doc(db, 'ledgerEntries', ledgerId), stripUndefined({ ...ledData, createdAt: nowTs }));
+          batch.set(tDoc('ledgerEntries', ledgerId), stripUndefined({ ...ledData, createdAt: nowTs }));
         }
         if (autoVoucher) {
           const { id: vId, ...vData } = autoVoucher;
-          batch.set(doc(db, 'vouchers', vId), stripUndefined({ ...vData, createdAt: nowTs, updatedAt: nowTs }));
+          batch.set(tDoc('vouchers', vId), stripUndefined({ ...vData, createdAt: nowTs, updatedAt: nowTs }));
         }
         await batch.commit();
         showToast(`Order ${target.invoiceNo} approved and synced.`);
@@ -2266,7 +2411,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return;
       }
       try {
-        await updateDoc(doc(db, 'orders', orderId), {
+        await updateDoc(tDoc('orders', orderId), {
           orderStatus: status,
           updatedAt: serverTimestamp(),
         });
@@ -2329,7 +2474,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       try {
         const nowTs = serverTimestamp();
         const { id: _oid, ...reqData } = newReq;
-        await setDoc(doc(db, 'orders', orderId), stripUndefined({ ...reqData, createdAt: nowTs, updatedAt: nowTs }));
+        await setDoc(tDoc('orders', orderId), stripUndefined({ ...reqData, createdAt: nowTs, updatedAt: nowTs }));
         showToast(`Order request ${invoiceNo} submitted.`);
         return newReq;
       } catch (err) {
@@ -2404,8 +2549,8 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const batch = writeBatch(db);
         const nowTs = serverTimestamp();
         const { id: _eid, ...entryData } = entry;
-        batch.set(doc(db, 'ledgerEntries', entryId), stripUndefined({ ...entryData, createdAt: nowTs }));
-        batch.update(doc(db, 'sellers', seller.id), {
+        batch.set(tDoc('ledgerEntries', entryId), stripUndefined({ ...entryData, createdAt: nowTs }));
+        batch.update(tDoc('sellers', seller.id), {
           currentUdhaar: nextUdhaar,
           lastActivityDate: today,
           oldestDueDate: nextUdhaar <= 0 ? '' : seller.oldestDueDate || '',
@@ -2413,7 +2558,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         });
         if (autoVoucher) {
           const { id: vId, ...vData } = autoVoucher;
-          batch.set(doc(db, 'vouchers', vId), stripUndefined({ ...vData, createdAt: nowTs, updatedAt: nowTs }));
+          batch.set(tDoc('vouchers', vId), stripUndefined({ ...vData, createdAt: nowTs, updatedAt: nowTs }));
         }
         await batch.commit();
         showToast(`Cash Jama Rs. ${cleanAmt.toLocaleString('en-IN')} synced & GL posted.`);
@@ -2506,11 +2651,11 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const batch = writeBatch(db);
         const nowTs = serverTimestamp();
         const { id: _sid, ...sellerData } = newSeller;
-        batch.set(doc(db, 'sellers', id), stripUndefined({ ...sellerData, createdAt: nowTs, updatedAt: nowTs }));
+        batch.set(tDoc('sellers', id), stripUndefined({ ...sellerData, createdAt: nowTs, updatedAt: nowTs }));
         if (linkedSubledger) {
           const { id: _subId, ...subData } = linkedSubledger;
           batch.set(
-            doc(db, 'subledgers', linkedSubledger.id),
+            tDoc('subledgers', linkedSubledger.id),
             stripUndefined({ ...subData, createdAt: nowTs, updatedAt: nowTs })
           );
         }
@@ -2539,7 +2684,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return;
       }
       try {
-        await updateDoc(doc(db, 'sellers', sellerId), {
+        await updateDoc(tDoc('sellers', sellerId), {
           status: nextStatus,
           updatedAt: serverTimestamp(),
         });
@@ -2561,7 +2706,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
       try {
         await setDoc(
-          doc(db, 'businessSettings', 'primary'),
+          tDoc('businessSettings', 'primary'),
           stripUndefined({ ...next, updatedAt: serverTimestamp() })
         );
         showToast('Firm settings synced to cloud.');
@@ -2613,7 +2758,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const nowTs = serverTimestamp();
         const { id: _id, ...glData } = newGl;
         await setDoc(
-          doc(db, 'glAccounts', id),
+          tDoc('glAccounts', id),
           stripUndefined({ ...glData, createdAt: nowTs, updatedAt: nowTs })
         );
         showToast(`GL Account ${newGl.code} — ${newGl.name} saved to cloud.`);
@@ -2636,7 +2781,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return;
       }
       try {
-        await updateDoc(doc(db, 'glAccounts', glId), {
+        await updateDoc(tDoc('glAccounts', glId), {
           isActive: nextActive,
           updatedAt: serverTimestamp(),
         });
@@ -2691,7 +2836,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const nowTs = serverTimestamp();
         const { id: _id, ...subData } = newSub;
         await setDoc(
-          doc(db, 'subledgers', id),
+          tDoc('subledgers', id),
           stripUndefined({ ...subData, createdAt: nowTs, updatedAt: nowTs })
         );
         showToast(`Subledger ${newSub.code} saved under GL ${parentGl.code}.`);
@@ -2714,7 +2859,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return;
       }
       try {
-        await updateDoc(doc(db, 'subledgers', subId), {
+        await updateDoc(tDoc('subledgers', subId), {
           isActive: nextActive,
           updatedAt: serverTimestamp(),
         });
@@ -2770,7 +2915,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const nowTs = serverTimestamp();
         const { id: _id, ...vData } = newVoucher;
         await setDoc(
-          doc(db, 'vouchers', id),
+          tDoc('vouchers', id),
           stripUndefined({ ...vData, createdAt: nowTs, updatedAt: nowTs })
         );
         showToast(`Voucher ${voucherNo} posted to cloud ledger.`);
@@ -2792,7 +2937,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return;
       }
       try {
-        await updateDoc(doc(db, 'vouchers', voucherId), {
+        await updateDoc(tDoc('vouchers', voucherId), {
           status: 'void',
           updatedAt: serverTimestamp(),
         });
@@ -2867,10 +3012,10 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const batch = writeBatch(db);
         const nowTs = serverTimestamp();
         const { id: _eid, ...expData } = newExp;
-        batch.set(doc(db, 'expenses', id), stripUndefined({ ...expData, createdAt: nowTs }));
+        batch.set(tDoc('expenses', id), stripUndefined({ ...expData, createdAt: nowTs }));
         if (autoVoucher) {
           const { id: vId, ...vData } = autoVoucher;
-          batch.set(doc(db, 'vouchers', vId), stripUndefined({ ...vData, createdAt: nowTs, updatedAt: nowTs }));
+          batch.set(tDoc('vouchers', vId), stripUndefined({ ...vData, createdAt: nowTs, updatedAt: nowTs }));
         }
         await batch.commit();
         showToast(`Expense ${expenseNo} synced & GL Voucher auto-posted.`);
@@ -2980,20 +3125,20 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const batch = writeBatch(db);
         const nowTs = serverTimestamp();
         const { id: _rid, ...retData } = newNote;
-        batch.set(doc(db, 'returnNotes', id), stripUndefined({ ...retData, createdAt: nowTs }));
+        batch.set(tDoc('returnNotes', id), stripUndefined({ ...retData, createdAt: nowTs }));
         if (updatedBatch) {
-          batch.update(doc(db, 'stockBatches', updatedBatch.id), {
+          batch.update(tDoc('stockBatches', updatedBatch.id), {
             remainingBoras: updatedBatch.remainingBoras,
             status: updatedBatch.status,
             updatedAt: nowTs,
           });
         }
-        batch.update(doc(db, 'mandiRates', item.gradeId), {
+        batch.update(tDoc('mandiRates', item.gradeId), {
           availableBoras: nextAvailable,
           updatedAt: nowTs,
         });
         if (payload.noteType === 'sales_return') {
-          batch.update(doc(db, 'sellers', party.id), {
+          batch.update(tDoc('sellers', party.id), {
             currentUdhaar: nextCustomerUdhaar,
             lastActivityDate: noteDate,
             updatedAt: nowTs,
@@ -3001,7 +3146,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         }
         if (autoVoucher) {
           const { id: vId, ...vData } = autoVoucher;
-          batch.set(doc(db, 'vouchers', vId), stripUndefined({ ...vData, createdAt: nowTs, updatedAt: nowTs }));
+          batch.set(tDoc('vouchers', vId), stripUndefined({ ...vData, createdAt: nowTs, updatedAt: nowTs }));
         }
         await batch.commit();
         showToast(`${noteNo} saved & GL reversal auto-posted.`);
@@ -3046,7 +3191,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       try {
         const nowTs = serverTimestamp();
         const { id: _id, ...stfData } = member;
-        await setDoc(doc(db, 'staffMembers', id), stripUndefined({ ...stfData, createdAt: nowTs, updatedAt: nowTs }));
+        await setDoc(tDoc('staffMembers', id), stripUndefined({ ...stfData, createdAt: nowTs, updatedAt: nowTs }));
         showToast(`Staff member "${member.name}" saved to cloud.`);
         return member;
       } catch (err) {
@@ -3067,7 +3212,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return;
       }
       try {
-        await updateDoc(doc(db, 'staffMembers', staffId), {
+        await updateDoc(tDoc('staffMembers', staffId), {
           status: nextStatus,
           updatedAt: serverTimestamp(),
         });
@@ -3145,10 +3290,10 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const batch = writeBatch(db);
         const nowTs = serverTimestamp();
         const { id: _pid, ...payData } = entry;
-        batch.set(doc(db, 'payrollEntries', id), stripUndefined({ ...payData, createdAt: nowTs }));
+        batch.set(tDoc('payrollEntries', id), stripUndefined({ ...payData, createdAt: nowTs }));
         if (autoVoucher) {
           const { id: vId, ...vData } = autoVoucher;
-          batch.set(doc(db, 'vouchers', vId), stripUndefined({ ...vData, createdAt: nowTs, updatedAt: nowTs }));
+          batch.set(tDoc('vouchers', vId), stripUndefined({ ...vData, createdAt: nowTs, updatedAt: nowTs }));
         }
         await batch.commit();
         showToast(`Salary paid to ${staff.name} & GL Voucher auto-posted.`);
@@ -3184,7 +3329,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
       try {
         const { id: _id, ...data } = entry;
-        await setDoc(doc(db, 'auditLogs', id), stripUndefined({ ...data, createdAt: serverTimestamp() }));
+        await setDoc(tDoc('auditLogs', id), stripUndefined({ ...data, createdAt: serverTimestamp() }));
       } catch {
         // non-blocking audit log write
       }
@@ -3231,7 +3376,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       try {
         const { id: _id, ...data } = record;
         const nowTs = serverTimestamp();
-        await setDoc(doc(db, 'fiscalYears', id), stripUndefined({ ...data, createdAt: nowTs, updatedAt: nowTs }));
+        await setDoc(tDoc('fiscalYears', id), stripUndefined({ ...data, createdAt: nowTs, updatedAt: nowTs }));
         await appendAuditLog('Fiscal Years', 'create', `Created fiscal period ${label}`, label);
         showToast(`Fiscal Year ${label} created.`);
         return record;
@@ -3266,7 +3411,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       try {
         const { id: _id, createdAt: _c, updatedAt: _u, ...rest } = target;
         await updateDoc(
-          doc(db, 'fiscalYears', fyId),
+          tDoc('fiscalYears', fyId),
           stripUndefined({ ...rest, status: nextStatus, lockedAt, updatedAt: serverTimestamp() })
         );
         await appendAuditLog(
@@ -3349,7 +3494,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
       try {
         const { id: _id, ...data } = snap;
-        await setDoc(doc(db, 'backupSnapshots', id), stripUndefined({ ...data, createdAt: serverTimestamp() }));
+        await setDoc(tDoc('backupSnapshots', id), stripUndefined({ ...data, createdAt: serverTimestamp() }));
         await appendAuditLog('Backup & Restore', 'backup', `Exported full backup ${snap.backupCode} (${snap.totalRecords} records)`, snap.backupCode);
         showToast(`Full JSON Backup ${snap.backupCode} downloaded & logged to Cloud.`);
         return snap;
@@ -3487,7 +3632,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         for (let i = 0; i < writes.length; i += 350) {
           const batch = writeBatch(db);
           for (const w of writes.slice(i, i + 350)) {
-            batch.set(doc(db, w.col, w.id), w.payload);
+            batch.set(tDoc(w.col, w.id), w.payload);
           }
           await batch.commit();
         }
@@ -3569,7 +3714,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       try {
         const { id: _id, ...data } = record;
         const nowTs = serverTimestamp();
-        await setDoc(doc(db, 'quotations', id), stripUndefined({ ...data, createdAt: nowTs, updatedAt: nowTs }));
+        await setDoc(tDoc('quotations', id), stripUndefined({ ...data, createdAt: nowTs, updatedAt: nowTs }));
         await appendAuditLog('Quotations & POs', 'create', `Created ${docNo} for ${party.shopName}`, docNo);
         showToast(`${docNo} saved to Cloud.`);
         return record;
@@ -3592,7 +3737,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
       try {
         const { id: _id, createdAt: _c, updatedAt: _u, ...rest } = target;
-        await updateDoc(doc(db, 'quotations', quoteId), stripUndefined({ ...rest, status, updatedAt: serverTimestamp() }));
+        await updateDoc(tDoc('quotations', quoteId), stripUndefined({ ...rest, status, updatedAt: serverTimestamp() }));
         await appendAuditLog('Quotations & POs', 'update', `Updated ${target.docNo} status to ${status}`, target.docNo);
         showToast(`${target.docNo} marked as ${status}.`);
       } catch (err) {
@@ -3635,7 +3780,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       } else {
         const { id: _id, createdAt: _c, updatedAt: _u, ...rest } = qtn;
         await updateDoc(
-          doc(db, 'quotations', quoteId),
+          tDoc('quotations', quoteId),
           stripUndefined({
             ...rest,
             status: 'converted',
@@ -3696,7 +3841,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       try {
         const { id: _id, ...data } = record;
         const nowTs = serverTimestamp();
-        await setDoc(doc(db, 'cheques', id), stripUndefined({ ...data, createdAt: nowTs, updatedAt: nowTs }));
+        await setDoc(tDoc('cheques', id), stripUndefined({ ...data, createdAt: nowTs, updatedAt: nowTs }));
         await appendAuditLog('Cheques & PDC', 'create', `Recorded cheque ${record.chequeNo} (${record.bankName})`, record.chequeNo);
         showToast(`Cheque ${record.chequeNo} saved to Cloud.`);
         return record;
@@ -3804,7 +3949,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const nowTs = serverTimestamp();
         const { id: _id, createdAt: _c, updatedAt: _u, ...rest } = target;
         batch.update(
-          doc(db, 'cheques', chequeId),
+          tDoc('cheques', chequeId),
           stripUndefined({
             ...rest,
             status,
@@ -3814,7 +3959,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         );
         if (autoVoucher) {
           const { id: vId, ...vData } = autoVoucher;
-          batch.set(doc(db, 'vouchers', vId), stripUndefined({ ...vData, createdAt: nowTs, updatedAt: nowTs }));
+          batch.set(tDoc('vouchers', vId), stripUndefined({ ...vData, createdAt: nowTs, updatedAt: nowTs }));
         }
         await batch.commit();
         await appendAuditLog('Cheques & PDC', 'update', `Cheque ${target.chequeNo} marked ${status}`, target.chequeNo);
@@ -3859,7 +4004,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       try {
         const { id: _id, ...data } = record;
         const nowTs = serverTimestamp();
-        await setDoc(doc(db, 'warehouses', id), stripUndefined({ ...data, createdAt: nowTs, updatedAt: nowTs }));
+        await setDoc(tDoc('warehouses', id), stripUndefined({ ...data, createdAt: nowTs, updatedAt: nowTs }));
         await appendAuditLog('Godowns & Transfers', 'create', `Added godown ${record.code} — ${record.name}`, record.code);
         showToast(`Warehouse ${record.name} saved to Cloud.`);
         return record;
@@ -3882,7 +4027,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
       try {
         const { id: _id, createdAt: _c, updatedAt: _u, ...rest } = target;
-        await updateDoc(doc(db, 'warehouses', warehouseId), stripUndefined({ ...rest, status: nextStatus, updatedAt: serverTimestamp() }));
+        await updateDoc(tDoc('warehouses', warehouseId), stripUndefined({ ...rest, status: nextStatus, updatedAt: serverTimestamp() }));
         showToast(`${target.name} marked ${nextStatus}.`);
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `warehouses/${warehouseId}`);
@@ -3935,7 +4080,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       try {
         const { id: _id, ...data } = record;
         const nowTs = serverTimestamp();
-        await setDoc(doc(db, 'stockTransfers', id), stripUndefined({ ...data, createdAt: nowTs, updatedAt: nowTs }));
+        await setDoc(tDoc('stockTransfers', id), stripUndefined({ ...data, createdAt: nowTs, updatedAt: nowTs }));
         await appendAuditLog('Godowns & Transfers', 'create', `Created transfer ${transferNo}`, transferNo);
         showToast(`Transfer Slip ${transferNo} saved to Cloud.`);
         return record;
@@ -3958,7 +4103,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
       try {
         const { id: _id, createdAt: _c, updatedAt: _u, ...rest } = target;
-        await updateDoc(doc(db, 'stockTransfers', transferId), stripUndefined({ ...rest, status, updatedAt: serverTimestamp() }));
+        await updateDoc(tDoc('stockTransfers', transferId), stripUndefined({ ...rest, status, updatedAt: serverTimestamp() }));
         await appendAuditLog('Godowns & Transfers', 'update', `Transfer ${target.transferNo} marked ${status}`, target.transferNo);
         showToast(`Transfer ${target.transferNo} marked ${status}.`);
       } catch (err) {
@@ -4001,7 +4146,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       try {
         const { id: _id, ...data } = record;
         const nowTs = serverTimestamp();
-        await setDoc(doc(db, 'fixedAssets', id), stripUndefined({ ...data, createdAt: nowTs, updatedAt: nowTs }));
+        await setDoc(tDoc('fixedAssets', id), stripUndefined({ ...data, createdAt: nowTs, updatedAt: nowTs }));
         await appendAuditLog('Fixed Assets', 'create', `Registered asset ${record.assetCode} — ${record.name}`, record.assetCode);
         showToast(`Fixed Asset ${record.name} saved to Cloud.`);
         return record;
@@ -4025,7 +4170,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
       try {
         const { id: _id, createdAt: _c, updatedAt: _u, ...rest } = target;
-        await updateDoc(doc(db, 'fixedAssets', assetId), stripUndefined({ ...rest, status: nextStatus, updatedAt: serverTimestamp() }));
+        await updateDoc(tDoc('fixedAssets', assetId), stripUndefined({ ...rest, status: nextStatus, updatedAt: serverTimestamp() }));
         await appendAuditLog('Fixed Assets', 'update', `Asset ${target.assetCode} marked ${nextStatus}`, target.assetCode);
         showToast(`Asset ${target.name} marked ${nextStatus}.`);
       } catch (err) {
@@ -4035,18 +4180,114 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [appendAuditLog, fixedAssets, mode, showToast]
   );
 
+  const activeCompanyId = activeTenantCompanyId || 'default';
+  const isReadOnlyMode = !licenseAccess.canWrite;
+
+  // Merge local provisioned accounts for this company when running in demo/local preview mode
+  const effectiveUserProfiles = useMemo<UserProfile[]>(() => {
+    if (mode !== 'demo') return userProfiles;
+    const companyAccounts = localAccounts.filter((a) => a.companyId === activeCompanyId);
+    const byEmail = new Map<string, UserProfile>();
+    for (const u of userProfiles) {
+      if (!u.companyId || u.companyId === activeCompanyId || activeCompanyId === 'default') {
+        byEmail.set(u.email.toLowerCase(), u);
+      }
+    }
+    for (const acc of companyAccounts) {
+      if (!byEmail.has(acc.email.toLowerCase())) {
+        byEmail.set(acc.email.toLowerCase(), {
+          uid: acc.uid,
+          username: acc.username,
+          displayName: acc.displayName,
+          email: acc.email,
+          phone: acc.phone || '',
+          role: acc.role,
+          companyId: acc.companyId,
+          companyName: acc.companyName,
+          approvalStatus: 'approved',
+          approvedBy: acc.createdByRole === 'master_admin' ? 'Master Admin' : 'Corporate Admin',
+          approvedAt: acc.createdAtIso,
+        });
+      }
+    }
+    return Array.from(byEmail.values());
+  }, [activeCompanyId, localAccounts, mode, userProfiles]);
+
+  const approvedUserCount = useMemo(
+    () =>
+      effectiveUserProfiles.filter(
+        (u) => u.approvalStatus === 'approved' && u.role !== 'master_admin'
+      ).length,
+    [effectiveUserProfiles]
+  );
+
+  const seatStatus = useMemo<UserSeatCheckResult>(
+    () => checkCompanyUserSeatLimit(approvedUserCount, activeLicense?.maxUsers ?? 50),
+    [activeLicense?.maxUsers, approvedUserCount]
+  );
+
+  const effectiveSettings = useMemo<BusinessSettings>(() => {
+    if (!activeCompany) return settings;
+    return {
+      ...settings,
+      companyId: activeCompany.id,
+      firmName: activeCompany.name || settings.firmName,
+      tagline: activeCompany.tagline || settings.tagline,
+      logoDataUrl: activeCompany.logoDataUrl ?? settings.logoDataUrl,
+      panVatNo: activeCompany.panVatNo || settings.panVatNo,
+      registrationNo: activeCompany.registrationNo || settings.registrationNo,
+      companyEmail: activeCompany.email || settings.companyEmail,
+      godownAddress: activeCompany.address || settings.godownAddress,
+      adminWhatsapp: activeCompany.phone || settings.adminWhatsapp,
+      invoiceFooter: activeCompany.invoiceFooter || settings.invoiceFooter,
+      defaultVatRate:
+        typeof activeCompany.defaultVatRate === 'number'
+          ? activeCompany.defaultVatRate
+          : settings.defaultVatRate,
+      fiscalYearLabel: activeCompany.fiscalYearLabel || settings.fiscalYearLabel,
+    };
+  }, [activeCompany, settings]);
+
+  const assertWritable = useCallback(() => {
+    if (isReadOnlyMode) {
+      const msg =
+        licenseAccess.bannerMessage ||
+        'License expired or suspended — Read-Only Mode active. Contact your Master Admin to renew.';
+      showToast(msg, 'warning');
+      throw new Error(msg);
+    }
+  }, [isReadOnlyMode, licenseAccess.bannerMessage, showToast]);
+
+  const guardWrite = useCallback(
+    <TArgs extends unknown[], TReturn>(fn: (...args: TArgs) => Promise<TReturn>) =>
+      async (...args: TArgs): Promise<TReturn> => {
+        assertWritable();
+        return fn(...args);
+      },
+    [assertWritable]
+  );
+
   const approveUserAccount = useCallback(
     async (targetUid: string, assignedRole: UserRole, sellerId?: string) => {
-      if (role !== 'admin') {
-        throw new Error('Only Admin can approve user accounts.');
+      assertWritable();
+      if (!isCompanyAdminRole(role)) {
+        throw new Error('Only Company Admin can approve user accounts.');
       }
-      const target = userProfiles.find((u) => u.uid === targetUid);
+      const target = effectiveUserProfiles.find((u) => u.uid === targetUid);
       if (!target) {
         throw new Error('User account not found.');
       }
+      if (target.approvalStatus !== 'approved' && !seatStatus.allowed) {
+        throw new Error(
+          seatStatus.reason ||
+            `User seat limit reached (${seatStatus.used}/${seatStatus.max}). Contact Master Admin to upgrade seats.`
+        );
+      }
+      const safeAssignedRole: UserRole =
+        assignedRole === 'master_admin' ? 'corporate_admin' : assignedRole;
       const approver = extractDisplayUsername(firebaseUser?.email) || 'admin';
       const approvedAt = new Date().toISOString();
-      const linkedSeller = assignedRole === 'seller' ? (sellerId || '').trim() : '';
+      const linkedSeller = safeAssignedRole === 'seller' ? (sellerId || '').trim() : '';
 
       if (mode === 'demo') {
         setUserProfiles((prev) =>
@@ -4054,7 +4295,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             u.uid === targetUid
               ? {
                   ...u,
-                  role: assignedRole,
+                  role: safeAssignedRole,
                   approvalStatus: 'approved',
                   sellerId: linkedSeller,
                   approvedBy: approver,
@@ -4066,10 +4307,10 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         await appendAuditLog(
           'Users & Approvals',
           'update',
-          `Approved user ${target.username || target.email} as ${assignedRole.toUpperCase()}`,
+          `Approved user ${target.username || target.email} as ${safeAssignedRole.toUpperCase()}`,
           target.username || target.uid
         );
-        showToast(`${target.displayName} approved as ${assignedRole === 'admin' ? 'Admin' : 'Buyer Portal user'}.`);
+        showToast(`${target.displayName} approved as ${safeAssignedRole}.`);
         return;
       }
 
@@ -4081,7 +4322,9 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           doc(db, 'users', targetUid),
           stripUndefined({
             ...rest,
-            role: assignedRole,
+            role: safeAssignedRole,
+            companyId: target.companyId || activeCompanyId,
+            companyName: target.companyName || activeCompany?.name || effectiveSettings.firmName,
             approvalStatus: 'approved',
             sellerId: linkedSeller,
             approvedBy: (firebaseUser?.email || 'admin').slice(0, 200),
@@ -4092,18 +4335,19 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
         const adminDocRef = doc(db, 'admins', targetUid);
         const adminSnap = await getDoc(adminDocRef);
-        if (assignedRole === 'admin' && !adminSnap.exists()) {
+        const isGrantingAdmin = safeAssignedRole === 'admin' || safeAssignedRole === 'corporate_admin';
+        if (isGrantingAdmin && !adminSnap.exists() && activeCompanyId === 'default') {
           batch.set(adminDocRef, {
             uid: targetUid,
             email: target.email,
             createdAt: nowTs,
           });
-        } else if (assignedRole !== 'admin' && adminSnap.exists() && !isBootstrappedAdminEmail(target.email, true)) {
+        } else if (!isGrantingAdmin && adminSnap.exists() && !isBootstrappedAdminEmail(target.email, true)) {
           batch.delete(adminDocRef);
         }
 
         if (linkedSeller) {
-          batch.update(doc(db, 'sellers', linkedSeller), {
+          batch.update(tDoc('sellers', linkedSeller), {
             linkedUid: targetUid,
             updatedAt: nowTs,
           });
@@ -4113,7 +4357,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         await appendAuditLog(
           'Users & Approvals',
           'update',
-          `Approved ${target.username || target.email} as ${assignedRole.toUpperCase()}`,
+          `Approved ${target.username || target.email} as ${safeAssignedRole.toUpperCase()}`,
           target.username || targetUid
         );
         showToast(`${target.displayName} approved and access granted.`);
@@ -4121,15 +4365,32 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`);
       }
     },
-    [appendAuditLog, firebaseUser?.email, mode, role, showToast, userProfiles]
+    [
+      activeCompany?.name,
+      activeCompanyId,
+      appendAuditLog,
+      assertWritable,
+      effectiveSettings.firmName,
+      effectiveUserProfiles,
+      firebaseUser?.email,
+      mode,
+      role,
+      seatStatus.allowed,
+      seatStatus.used,
+      seatStatus.max,
+      seatStatus.reason,
+      showToast,
+      tDoc,
+    ]
   );
 
   const rejectUserAccount = useCallback(
     async (targetUid: string) => {
-      if (role !== 'admin') {
-        throw new Error('Only Admin can reject or revoke user accounts.');
+      assertWritable();
+      if (!isCompanyAdminRole(role)) {
+        throw new Error('Only Company Admin can reject or revoke user accounts.');
       }
-      const target = userProfiles.find((u) => u.uid === targetUid);
+      const target = effectiveUserProfiles.find((u) => u.uid === targetUid);
       if (!target) return;
       if (isBootstrappedAdminEmail(target.email, true) || target.uid === firebaseUser?.uid) {
         throw new Error('Primary Admin account cannot be revoked.');
@@ -4184,7 +4445,59 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`);
       }
     },
-    [appendAuditLog, firebaseUser?.uid, mode, role, showToast, userProfiles]
+    [appendAuditLog, assertWritable, effectiveUserProfiles, firebaseUser?.uid, mode, role, showToast]
+  );
+
+  const createCompanyStaffUser = useCallback(
+    async (payload: {
+      displayName: string;
+      identifier: string;
+      password: string;
+      phone?: string;
+      role: 'staff' | 'seller';
+    }) => {
+      assertWritable();
+      if (!isCompanyAdminRole(role)) {
+        throw new Error('Only Company Admin can create staff accounts.');
+      }
+      if (!seatStatus.allowed) {
+        throw new Error(
+          seatStatus.reason ||
+            `License user limit reached (${seatStatus.used}/${seatStatus.max} seats used). Contact Master Admin to increase max users.`
+        );
+      }
+      const created = await provisionCompanyUser({
+        companyId: activeCompanyId,
+        companyName: activeCompany?.name || effectiveSettings.firmName,
+        displayName: payload.displayName,
+        identifier: payload.identifier,
+        password: payload.password,
+        phone: payload.phone,
+        role: payload.role,
+        createdByRole: 'corporate_admin',
+      });
+      await appendAuditLog(
+        'Users & Approvals',
+        'create',
+        `Created ${payload.role} login @${created.username} for ${activeCompany?.name || effectiveSettings.firmName}`,
+        created.username
+      );
+      showToast(`Account @${created.username} created and activated.`);
+    },
+    [
+      activeCompany?.name,
+      activeCompanyId,
+      appendAuditLog,
+      assertWritable,
+      effectiveSettings.firmName,
+      provisionCompanyUser,
+      role,
+      seatStatus.allowed,
+      seatStatus.used,
+      seatStatus.max,
+      seatStatus.reason,
+      showToast,
+    ]
   );
 
   const createDemoPendingUser = useCallback(
@@ -4196,7 +4509,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       if (!payload.displayName.trim()) {
         throw new Error('Full name is required.');
       }
-      if (userProfiles.some((u) => u.email.toLowerCase() === normalized.email)) {
+      if (effectiveUserProfiles.some((u) => u.email.toLowerCase() === normalized.email)) {
         throw new Error('This username already exists in the list.');
       }
       const newProfile: UserProfile = {
@@ -4206,6 +4519,8 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         email: normalized.email,
         phone: (payload.phone || '').trim().slice(0, 24),
         role: 'seller',
+        companyId: activeCompanyId,
+        companyName: activeCompany?.name || effectiveSettings.firmName,
         approvalStatus: 'pending',
         requestedNote: (payload.requestedNote || '').trim().slice(0, 240),
         approvedBy: '',
@@ -4221,7 +4536,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       );
       showToast(`Pending signup request added for ${newProfile.displayName}.`, 'info');
     },
-    [appendAuditLog, showToast, userProfiles]
+    [activeCompany?.name, activeCompanyId, appendAuditLog, effectiveSettings.firmName, effectiveUserProfiles, showToast]
   );
 
   const value: MandiStoreContextValue = {
@@ -4232,7 +4547,7 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     role,
     approvalStatus,
     currentUserProfile,
-    userProfiles,
+    userProfiles: effectiveUserProfiles,
     portalView,
     setPortalView,
     activeSellerId,
@@ -4250,11 +4565,18 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     startDemoMode,
     logout,
     resetDemoData,
-    clearAllWorkspaceData,
-    seedCloudWithSampleData,
+    clearAllWorkspaceData: guardWrite(clearAllWorkspaceData),
+    seedCloudWithSampleData: guardWrite(seedCloudWithSampleData),
+    activeCompanyId,
+    activeCompany,
+    activeLicense,
+    licenseAccess,
+    isReadOnlyMode,
+    seatStatus,
+    createCompanyStaffUser,
     toast,
     showToast,
-    settings,
+    settings: effectiveSettings,
     suppliers,
     shipments,
     stockBatches,
@@ -4278,46 +4600,46 @@ export const MandiStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     warehouses,
     stockTransfers,
     fixedAssets,
-    logShipment,
-    recordSupplierPayment,
-    addSupplier,
-    logSpoilage,
-    updateMandiRate,
-    createCatalogItem,
-    createBulkBill,
-    approvePortalOrder,
-    updateOrderStatus,
-    placeSellerOrderRequest,
-    recordCashJama,
-    addSeller,
-    toggleSellerStatus,
-    saveBusinessSettings,
-    createGLAccount,
-    toggleGLAccountStatus,
-    createSubledger,
-    toggleSubledgerStatus,
-    postVoucher,
-    voidVoucher,
-    addDailyExpense,
-    createReturnNote,
-    addStaffMember,
-    toggleStaffStatus,
-    recordPayrollPayment,
-    createFiscalYear,
-    toggleFiscalYearLock,
+    logShipment: guardWrite(logShipment),
+    recordSupplierPayment: guardWrite(recordSupplierPayment),
+    addSupplier: guardWrite(addSupplier),
+    logSpoilage: guardWrite(logSpoilage),
+    updateMandiRate: guardWrite(updateMandiRate),
+    createCatalogItem: guardWrite(createCatalogItem),
+    createBulkBill: guardWrite(createBulkBill),
+    approvePortalOrder: guardWrite(approvePortalOrder),
+    updateOrderStatus: guardWrite(updateOrderStatus),
+    placeSellerOrderRequest: guardWrite(placeSellerOrderRequest),
+    recordCashJama: guardWrite(recordCashJama),
+    addSeller: guardWrite(addSeller),
+    toggleSellerStatus: guardWrite(toggleSellerStatus),
+    saveBusinessSettings: guardWrite(saveBusinessSettings),
+    createGLAccount: guardWrite(createGLAccount),
+    toggleGLAccountStatus: guardWrite(toggleGLAccountStatus),
+    createSubledger: guardWrite(createSubledger),
+    toggleSubledgerStatus: guardWrite(toggleSubledgerStatus),
+    postVoucher: guardWrite(postVoucher),
+    voidVoucher: guardWrite(voidVoucher),
+    addDailyExpense: guardWrite(addDailyExpense),
+    createReturnNote: guardWrite(createReturnNote),
+    addStaffMember: guardWrite(addStaffMember),
+    toggleStaffStatus: guardWrite(toggleStaffStatus),
+    recordPayrollPayment: guardWrite(recordPayrollPayment),
+    createFiscalYear: guardWrite(createFiscalYear),
+    toggleFiscalYearLock: guardWrite(toggleFiscalYearLock),
     exportFullDatabaseBackup,
-    restoreDatabaseBackup,
-    createQuotation,
-    updateQuotationStatus,
-    convertQuotationToSalesBill,
-    addCheque,
-    updateChequeStatus,
-    addWarehouse,
-    toggleWarehouseStatus,
-    createStockTransfer,
-    updateStockTransferStatus,
-    addFixedAsset,
-    toggleFixedAssetStatus,
+    restoreDatabaseBackup: guardWrite(restoreDatabaseBackup),
+    createQuotation: guardWrite(createQuotation),
+    updateQuotationStatus: guardWrite(updateQuotationStatus),
+    convertQuotationToSalesBill: guardWrite(convertQuotationToSalesBill),
+    addCheque: guardWrite(addCheque),
+    updateChequeStatus: guardWrite(updateChequeStatus),
+    addWarehouse: guardWrite(addWarehouse),
+    toggleWarehouseStatus: guardWrite(toggleWarehouseStatus),
+    createStockTransfer: guardWrite(createStockTransfer),
+    updateStockTransferStatus: guardWrite(updateStockTransferStatus),
+    addFixedAsset: guardWrite(addFixedAsset),
+    toggleFixedAssetStatus: guardWrite(toggleFixedAssetStatus),
   };
 
   return <MandiStoreContext.Provider value={value}>{children}</MandiStoreContext.Provider>;

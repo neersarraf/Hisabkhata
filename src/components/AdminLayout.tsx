@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   BarChart3,
   BookOpen,
   Building2,
@@ -10,6 +11,7 @@ import {
   HardDrive,
   Landmark,
   LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
   Package,
@@ -28,6 +30,7 @@ import {
 } from 'lucide-react';
 import type { AdminTab } from '../types';
 import { useMandiStore } from '../context/MandiStoreContext';
+import { getCompanyInitials } from '../utils/tenantLogic';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface AdminLayoutProps {
@@ -117,6 +120,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     activeBusinessUnit,
     setActiveBusinessUnit,
     businessUnits,
+    licenseAccess,
+    isReadOnlyMode,
   } = useMandiStore();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -128,12 +133,25 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     <div className="min-h-screen bg-[#F8FAFC] lg:flex">
       {/* Desktop Executive Sidebar (256px) */}
       <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col bg-[#0D241C] text-slate-100 border-r border-emerald-950/60 print:hidden">
-        <div className="flex h-16 items-center px-5 border-b border-white/10">
-          <div className="min-w-0">
-            <div className="font-display text-base font-bold tracking-tight text-white truncate">
-              VyaparKhata ERP
+        <div className="flex h-16 items-center gap-3 px-4 border-b border-white/10">
+          {settings.logoDataUrl ? (
+            <img
+              src={settings.logoDataUrl}
+              alt={settings.firmName}
+              className="h-9 w-9 rounded-lg object-contain bg-white p-0.5 shrink-0"
+            />
+          ) : (
+            <div className="h-9 w-9 rounded-lg bg-emerald-500/20 border border-emerald-400/30 text-emerald-200 font-bold text-xs flex items-center justify-center shrink-0">
+              {getCompanyInitials(settings.firmName)}
             </div>
-            <div className="text-[11px] text-emerald-200/75 truncate">{settings.firmName}</div>
+          )}
+          <div className="min-w-0">
+            <div className="font-display text-sm font-bold tracking-tight text-white truncate">
+              {settings.firmName || 'VyaparKhata ERP'}
+            </div>
+            <div className="text-[11px] text-emerald-200/75 truncate">
+              {settings.panVatNo ? `PAN/VAT: ${settings.panVatNo}` : 'VyaparKhata Cloud ERP'}
+            </div>
           </div>
         </div>
 
@@ -196,7 +214,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             <span className="truncate pr-2">
               {mode === 'cloud'
                 ? currentUserProfile?.username || firebaseUser?.email || 'Cloud Admin'
-                : 'Local Workspace'}
+                : currentUserProfile?.username || 'Local Workspace'}
             </span>
             <button
               type="button"
@@ -212,6 +230,26 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
+        {/* Read-Only Mode or Expiring License Governance Banner */}
+        {isReadOnlyMode && (
+          <div
+            role="alert"
+            className="bg-rose-700 text-white px-4 py-2.5 text-xs font-semibold flex items-center justify-center gap-2 print:hidden"
+          >
+            <Lock className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {licenseAccess.bannerMessage ||
+                'Read-Only Mode — License expired or suspended. Financial reports & exports remain accessible; new entries are locked.'}
+            </span>
+          </div>
+        )}
+        {!isReadOnlyMode && licenseAccess.mode === 'expiring_soon' && licenseAccess.bannerMessage && (
+          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2 text-xs font-medium flex items-center justify-center gap-2 print:hidden">
+            <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+            <span>{licenseAccess.bannerMessage}</span>
+          </div>
+        )}
+
         {/* Desktop & Mobile Compact Top Bar (safe-area aware) */}
         <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs pt-safe print:hidden">
           <div className="flex h-[54px] lg:h-16 items-center justify-between gap-4 px-4 lg:px-8">
@@ -225,7 +263,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 <Menu className="h-5 w-5" />
               </button>
               <div className="flex items-center gap-2 text-sm min-w-0">
-                <span className="hidden sm:inline text-slate-400 whitespace-nowrap">ERP Admin</span>
+                <span className="hidden sm:inline text-slate-400 whitespace-nowrap truncate max-w-[160px]">
+                  {settings.firmName || 'ERP Admin'}
+                </span>
                 <span className="hidden sm:inline text-slate-300" aria-hidden="true">/</span>
                 <h1 className="font-display text-base font-bold text-slate-900 truncate">
                   {activeItem.label}
@@ -250,10 +290,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               {onQuickAction && quickActionLabel && (
                 <button
                   type="button"
+                  disabled={isReadOnlyMode}
                   onClick={onQuickAction}
-                  className="rounded-lg bg-[#15803D] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#166534] transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
+                  title={isReadOnlyMode ? 'Disabled in Read-Only Mode' : quickActionLabel}
+                  className="rounded-lg bg-[#15803D] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
                 >
-                  {quickActionLabel}
+                  {isReadOnlyMode ? 'Read-Only' : quickActionLabel}
                 </button>
               )}
             </div>
@@ -360,7 +402,22 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           />
           <div className="relative z-10 flex w-72 max-w-[85vw] flex-col bg-[#0D241C] text-white shadow-2xl pt-safe pb-safe">
             <div className="flex h-14 items-center justify-between border-b border-white/10 px-4 shrink-0">
-              <span className="font-display text-base font-bold">VyaparKhata ERP</span>
+              <div className="flex items-center gap-2.5 min-w-0">
+                {settings.logoDataUrl ? (
+                  <img
+                    src={settings.logoDataUrl}
+                    alt={settings.firmName}
+                    className="h-8 w-8 rounded-lg object-contain bg-white p-0.5 shrink-0"
+                  />
+                ) : (
+                  <div className="h-8 w-8 rounded-lg bg-emerald-500/20 text-emerald-200 font-bold text-[11px] flex items-center justify-center shrink-0">
+                    {getCompanyInitials(settings.firmName)}
+                  </div>
+                )}
+                <span className="font-display text-sm font-bold truncate">
+                  {settings.firmName || 'VyaparKhata ERP'}
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
